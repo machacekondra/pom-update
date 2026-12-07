@@ -23,36 +23,9 @@
         </dependency>
         <dependency>
             <groupId>se.kth</groupId>
-            <artifactId>git-manager</artifactId>
-            <version>${project.parent.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>info.picocli</groupId>
-            <artifactId>picocli-codegen</artifactId>
-            <version>4.7.6</version>
-        </dependency>
-        <dependency>
-            <groupId>se.kth</groupId>
-            <artifactId>docker-build</artifactId>
-            <version>${project.parent.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>se.kth</groupId>
             <artifactId>extractor</artifactId>
             <version>${project.parent.version}</version>
         </dependency>
-        <dependency>
-            <groupId>org.apache.maven</groupId>
-            <artifactId>maven-api-impl</artifactId>
-            <version>4.0.0-beta-4</version>
-            <scope>compile</scope>
-        </dependency>
-        <dependency>
-            <groupId>io.github.cdimascio</groupId>
-            <artifactId>java-dotenv</artifactId>
-            <version>5.2.2</version>
-        </dependency>
-
     </dependencies>
 
     <build>
@@ -67,22 +40,6 @@
                     </descriptorRefs>
                 </configuration>
                 <executions>
-                    <execution>
-                        <id>update-workflow</id>
-                        <phase>package</phase>
-                        <goals>
-                            <goal>single</goal>
-                        </goals>
-                        <configuration>
-                            <archive>
-                                <manifest>
-                                    <mainClass>se.kth.UpdateWorkflowCli</mainClass>
-                                </manifest>
-                            </archive>
-                            <finalName>UpdateWorkflow</finalName>
-                            <appendAssemblyId>false</appendAssemblyId>
-                        </configuration>
-                    </execution>
                     <execution>
                         <id>spoon-japicmp-helper</id>
                         <phase>package</phase>

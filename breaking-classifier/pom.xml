@@ -12,53 +12,16 @@
 
     <artifactId>breaking-classifier</artifactId>
 
+    <!--
+      Now just the ErrorInfo / MavenErrorLog model classes shared with the
+      Spoon helper. The executable-jar and shade plugins that used to live
+      here were dropped along with se.kth.Main: the shaded jar replaced the
+      main artifact that core and extractor depend on, so every consumer
+      inherited relocated copies of logback, snakeyaml and lombok.
+    -->
+
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
-
-
-    <build>
-        <plugins>
-            <!-- Plugin to execute the main class -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-jar-plugin</artifactId>
-                <version>3.2.0</version>
-                <configuration>
-                    <archive>
-                        <manifest>
-                            <mainClass>se.kth.Main</mainClass>
-                        </manifest>
-                    </archive>
-                </configuration>
-            </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-shade-plugin</artifactId>
-                <version>3.2.4</version>
-                <executions>
-                    <execution>
-                        <phase>package</phase>
-                        <goals>
-                            <goal>shade</goal>
-                        </goals>
-                        <configuration>
-                            <transformers>
-                                <transformer
-                                        implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                                    <mainClass>se.kth.Main</mainClass>
-                                </transformer>
-                            </transformers>
-                        </configuration>
-                    </execution>
-                </executions>
-            </plugin>
-        </plugins>
-    </build>
-
-    <dependencies>
-
-    </dependencies>
-
 
 </project>
