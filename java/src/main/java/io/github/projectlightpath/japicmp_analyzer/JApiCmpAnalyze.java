@@ -1,4 +1,4 @@
-package se.kth.japicmp_analyzer;
+package io.github.projectlightpath.japicmp_analyzer;
 
 import japicmp.cli.JApiCli;
 import japicmp.cmp.JApiCmpArchive;
@@ -8,7 +8,7 @@ import japicmp.config.Options;
 import japicmp.model.*;
 import japicmp.output.OutputFilter;
 import japicmp.util.Optional;
-import se.kth.spoon.ApiMetadata;
+import io.github.projectlightpath.spoon.ApiMetadata;
 
 import java.util.HashSet;
 import java.util.List;

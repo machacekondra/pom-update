@@ -1,11 +1,11 @@
-package se.kth.failure_detection;
+package io.github.projectlightpath.failure_detection;
 
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.ToString;
-import se.kth.japicmp_analyzer.ApiChange;
-import se.kth.models.ErrorInfo;
+import io.github.projectlightpath.japicmp_analyzer.ApiChange;
+import io.github.projectlightpath.models.ErrorInfo;
 import spoon.reflect.declaration.CtElement;
 
 import java.util.HashSet;

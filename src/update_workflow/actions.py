@@ -314,7 +314,7 @@ def _extract_spoon_japicmp(state: dict[str, Any]) -> dict[str, Any]:
         "errors": _parse_maven_errors(Path(pipeline["logFilePath"])),
     }
     process = _run(
-        ["java", "-cp", classpath, "se.kth.SpoonJapicmpHelper"],
+        ["java", "-cp", classpath, "io.github.projectlightpath.SpoonJapicmpHelper"],
         cwd=ROOT,
         input_text=json.dumps(request),
         check=False,

@@ -1,4 +1,4 @@
-package se.kth.models;
+package io.github.projectlightpath.models;
 
 import java.util.Objects;
 

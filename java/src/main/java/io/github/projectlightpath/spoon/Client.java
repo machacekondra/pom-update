@@ -1,4 +1,4 @@
-package se.kth.spoon;
+package io.github.projectlightpath.spoon;
 
 import spoon.Launcher;
 import spoon.MavenLauncher;

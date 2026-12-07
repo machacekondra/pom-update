@@ -1,4 +1,4 @@
-package se.kth.util;
+package io.github.projectlightpath.util;
 
 import spoon.reflect.code.CtFieldRead;
 import spoon.reflect.code.CtInvocation;

@@ -4,7 +4,7 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>se.kth</groupId>
+    <groupId>io.github.projectlightpath</groupId>
     <artifactId>spoon-japicmp-helper</artifactId>
     <version>1.0-SNAPSHOT</version>
     <packaging>jar</packaging>
@@ -120,7 +120,7 @@
                         <configuration>
                             <archive>
                                 <manifest>
-                                    <mainClass>se.kth.SpoonJapicmpHelper</mainClass>
+                                    <mainClass>io.github.projectlightpath.SpoonJapicmpHelper</mainClass>
                                 </manifest>
                             </archive>
                             <finalName>SpoonJapicmpHelper</finalName>

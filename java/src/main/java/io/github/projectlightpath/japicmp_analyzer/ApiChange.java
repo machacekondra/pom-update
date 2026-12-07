@@ -1,10 +1,10 @@
-package se.kth.japicmp_analyzer;
+package io.github.projectlightpath.japicmp_analyzer;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import japicmp.model.JApiCompatibilityChange;
 import lombok.experimental.Accessors;
-import se.kth.spoon.ApiMetadata;
+import io.github.projectlightpath.spoon.ApiMetadata;
 
 import java.lang.reflect.Modifier;
 import java.util.List;

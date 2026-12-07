@@ -1,4 +1,4 @@
-package se.kth.japicmp_analyzer;
+package io.github.projectlightpath.japicmp_analyzer;
 
 
 public enum ApiChangeType {

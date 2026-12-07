@@ -1,16 +1,16 @@
-package se.kth;
+package io.github.projectlightpath;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import se.kth.util.ConstructType;
-import se.kth.failure_detection.DetectedFileWithErrors;
-import se.kth.japicmp_analyzer.ApiChange;
-import se.kth.japicmp_analyzer.JApiCmpAnalyze;
-import se.kth.models.ErrorInfo;
-import se.kth.models.MavenErrorLog;
-import se.kth.spoon.ApiMetadata;
-import se.kth.spoon.Client;
-import se.kth.spoon.SpoonUtilities;
+import io.github.projectlightpath.util.ConstructType;
+import io.github.projectlightpath.failure_detection.DetectedFileWithErrors;
+import io.github.projectlightpath.japicmp_analyzer.ApiChange;
+import io.github.projectlightpath.japicmp_analyzer.JApiCmpAnalyze;
+import io.github.projectlightpath.models.ErrorInfo;
+import io.github.projectlightpath.models.MavenErrorLog;
+import io.github.projectlightpath.spoon.ApiMetadata;
+import io.github.projectlightpath.spoon.Client;
+import io.github.projectlightpath.spoon.SpoonUtilities;
 
 import java.nio.file.Path;
 import java.util.ArrayList;

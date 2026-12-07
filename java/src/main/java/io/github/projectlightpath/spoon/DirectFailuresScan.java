@@ -1,7 +1,7 @@
-package se.kth.spoon;
+package io.github.projectlightpath.spoon;
 
 import lombok.Getter;
-import se.kth.japicmp_analyzer.ApiChange;
+import io.github.projectlightpath.japicmp_analyzer.ApiChange;
 import spoon.reflect.code.*;
 import spoon.reflect.declaration.*;
 import spoon.reflect.reference.CtExecutableReference;

@@ -1,8 +1,8 @@
-package se.kth.spoon;
+package io.github.projectlightpath.spoon;
 
-import se.kth.failure_detection.DetectedFileWithErrors;
-import se.kth.japicmp_analyzer.ApiChange;
-import se.kth.models.ErrorInfo;
+import io.github.projectlightpath.failure_detection.DetectedFileWithErrors;
+import io.github.projectlightpath.japicmp_analyzer.ApiChange;
+import io.github.projectlightpath.models.ErrorInfo;
 import spoon.Launcher;
 import spoon.reflect.CtModel;
 import spoon.reflect.code.CtComment;

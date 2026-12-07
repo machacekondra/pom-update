@@ -46,7 +46,7 @@ src/update_workflow/      the workflow package
   batch.py                batch runner over benchmark records
   llm/client.py           provider dispatch and cost accounting
   llm/providers/          one module per model provider
-java/src/main/java/       Spoon/japicmp helper (se.kth.SpoonJapicmpHelper)
+java/src/main/java/       Spoon/japicmp helper (io.github.projectlightpath.SpoonJapicmpHelper)
 tests/                    pytest suite
 data/                     API-diff and Java-version case lists
 benchmark/                drop BUMP case records here

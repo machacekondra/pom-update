@@ -1,14 +1,14 @@
-package se.kth;
+package io.github.projectlightpath;
 
 import japicmp.model.JApiClass;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import se.kth.failure_detection.DetectedFileWithErrors;
-import se.kth.japicmp_analyzer.ApiChange;
-import se.kth.japicmp_analyzer.JApiCmpAnalyze;
-import se.kth.models.ErrorInfo;
-import se.kth.models.MavenErrorLog;
-import se.kth.spoon.SpoonUtilities;
+import io.github.projectlightpath.failure_detection.DetectedFileWithErrors;
+import io.github.projectlightpath.japicmp_analyzer.ApiChange;
+import io.github.projectlightpath.japicmp_analyzer.JApiCmpAnalyze;
+import io.github.projectlightpath.models.ErrorInfo;
+import io.github.projectlightpath.models.MavenErrorLog;
+import io.github.projectlightpath.spoon.SpoonUtilities;
 import spoon.reflect.CtModel;
 import spoon.reflect.declaration.CtElement;
 
