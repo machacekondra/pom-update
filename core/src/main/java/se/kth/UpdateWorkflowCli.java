@@ -1,0 +1,100 @@
+package se.kth;
+
+import org.eclipse.jgit.api.Git;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import picocli.CommandLine;
+import se.kth.models.FailureCategory;
+
+import java.nio.file.Path;
+
+public class UpdateWorkflowCli {
+
+    static Logger log = LoggerFactory.getLogger(UpdateWorkflowCli.class);
+
+    public static void main(String[] args) {
+        int exitCode = new CommandLine(new UpdateWorkflowEntryPoint()).execute(args);
+        System.exit(exitCode);
+    }
+
+    @CommandLine.Command(subcommands = {UpdateWorkflow.class, Classifier.class}, mixinStandardHelpOptions = true, version = "1.0")
+    public static class UpdateWorkflowEntryPoint implements Runnable {
+        @Override
+        public void run() {
+            CommandLine.usage(this, System.out);
+        }
+    }
+
+    @CommandLine.Command(name = "update-workflow", mixinStandardHelpOptions = true, version = "0.1")
+    private static class UpdateWorkflow implements Runnable {
+
+        @CommandLine.Option(
+                names = {"-c", "--project"},
+                paramLabel = "Client project",
+                description = "A client project to analyze.",
+                required = true)
+        Path project;
+
+
+        @CommandLine.Option(
+                names = {"-l", "--logFile"},
+                paramLabel = "Log file",
+                description = "A log file to analyze.",
+                required = true)
+        Path logFile;
+
+
+        @Override
+        public void run() {
+
+            log.info("Analyzing project: {}", project.getFileName());
+
+            FailureCategoryExtract failureCategoryExtract = new FailureCategoryExtract(logFile.toFile());
+            final FailureCategory failureCategory = failureCategoryExtract.getFailureCategory(logFile.toFile());
+
+            if (failureCategory == FailureCategory.UNKNOWN_FAILURE) {
+                log.error("Unknown failure category.");
+                return;
+            }
+
+            GitManager gitManager = new GitManager(project.toFile());
+
+            try {
+                Git git = gitManager.checkRepoStatus();
+
+
+            } catch (Exception e) {
+                log.error("Error checking repository status", e);
+            }
+
+        }
+    }
+
+
+    @CommandLine.Command(name = "classifier", mixinStandardHelpOptions = true, version = "0.1")
+    private static class Classifier implements Runnable {
+        Logger log = LoggerFactory.getLogger(Classifier.class);
+
+        @CommandLine.Option(
+                names = {"-l", "--logFile"},
+                paramLabel = "Log file",
+                description = "A log file to analyze.",
+                required = true)
+        Path logFile;
+
+        @Override
+        public void run() {
+
+            log.info("Analyzing log file: {}", logFile.getFileName());
+
+            FailureCategoryExtract failureCategoryExtract = new FailureCategoryExtract(logFile.toFile());
+
+            final FailureCategory failureCategory = failureCategoryExtract.getFailureCategory(logFile.toFile());
+
+            log.info("Failure category: {}", failureCategory);
+
+        }
+    }
+
+
+}

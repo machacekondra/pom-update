@@ -1,0 +1,506 @@
+"""Batch entrypoint for the LangGraph repair workflow.
+
+This replaces the former Java ``Bump`` class: it reads benchmark records,
+prepares local project snapshots from their Docker images, runs case graphs in
+parallel, persists results, and removes the original images after completion.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+
+ROOT = Path(__file__).resolve().parents[4]
+RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
+API_DIFF_PIPELINES = {
+    "BASELINE_API_DIFF",
+    "BASELINE_API_DIFF_BUGGY",
+    "BASELINE_COT_API_DIFF",
+    "BASELINE_COT_API_DIFF_BUGGY",
+}
+LOG = logging.getLogger("update-workflow.batch")
+RESULT_LOCK = threading.Lock()
+
+
+def _load_environment() -> None:
+    load_dotenv(ROOT / ".env", override=False)
+    os.environ.setdefault("UPDATE_WORKFLOW_JAVA_CLASSPATH", "core/target/SpoonJapicmpHelper.jar")
+
+
+def _path_setting(name: str, default: str) -> Path:
+    value = Path(os.getenv(name, default)).expanduser()
+    return value if value.is_absolute() else ROOT / value
+
+
+def _boolean_setting(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    return default if value is None else value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _command(command: list[str], *, check: bool = True,
+             cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    process = subprocess.run(
+        command,
+        cwd=cwd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if check and process.returncode != 0:
+        raise RuntimeError(
+            f"Command failed ({process.returncode}): {shlex.join(command)}\n"
+            f"{process.stdout}\n{process.stderr}"
+        )
+    return process
+
+
+def _docker(command: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return _command(["docker", *command], check=check)
+
+
+def _image_from_command(command: str | None) -> str:
+    """Keep the benchmark's historical ``docker run <image>`` conversion."""
+    if not command:
+        raise ValueError("A Docker reproduction command is missing")
+    return command.replace("docker run ", "", 1).strip()
+
+
+def _delete_image(image: str | None) -> None:
+    if not image:
+        return
+    if _docker(["image", "inspect", image], check=False).returncode == 0:
+        removed = _docker(["image", "rm", "--force", image], check=False)
+        if removed.returncode != 0:
+            LOG.warning("Could not remove Docker image %s: %s", image, removed.stderr.strip())
+    else:
+        LOG.info("Docker image %s is not present; skipping cleanup", image)
+
+
+def _container_for_image(image: str) -> str:
+    if _docker(["image", "inspect", image], check=False).returncode != 0:
+        LOG.info("Pulling Docker image %s", image)
+        _docker(["pull", image])
+    container = _docker([
+        "create", "--entrypoint", "/bin/sh", image, "-c", "sleep infinity",
+    ]).stdout.strip()
+    if not container:
+        raise RuntimeError(f"Could not create a container from image {image}")
+    try:
+        _docker(["start", container])
+    except Exception:
+        _docker(["rm", "--force", container], check=False)
+        raise
+    return container
+
+
+def _find_dependency_jar(container: str, jar_name: str) -> str:
+    result = _docker([
+        "exec", container, "find", "/root/.m2/", "-type", "f", "-name", jar_name,
+    ], check=False)
+    paths = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if result.returncode != 0 or not paths:
+        raise FileNotFoundError(f"Could not find {jar_name} under /root/.m2 in container {container}")
+    if len(paths) > 1:
+        LOG.warning("Found multiple copies of %s in the image; using %s", jar_name, paths[0])
+    return paths[0]
+
+
+def _copy_jar_from_container(container: str, jar_name: str, target_folder: Path) -> None:
+    target = target_folder / jar_name
+    if target.exists():
+        return
+    jar_path = _find_dependency_jar(container, jar_name)
+    _docker(["cp", f"{container}:{jar_path}", str(target)])
+
+
+def _copy_project_from_container(container: str, project_path: str, target_folder: Path) -> None:
+    source_path = Path(project_path)
+    relative_path = Path(*source_path.parts[1:]) if source_path.is_absolute() else source_path
+    if not relative_path.parts:
+        raise ValueError(f"Invalid project path inside Docker image: {project_path!r}")
+    target = target_folder / relative_path
+    target.mkdir(parents=True, exist_ok=True)
+    docker_source = "/" + relative_path.as_posix().strip("/")
+    _docker(["cp", f"{container}:{docker_source}/.", str(target)])
+
+
+def _prepare_case_files(update: dict[str, Any], case_folder: Path, pipeline_name: str) -> None:
+    dependency = update["updatedDependency"]
+    artifact = dependency["dependencyArtifactID"]
+    old_jar = f"{artifact}-{dependency['previousVersion']}.jar"
+    new_jar = f"{artifact}-{dependency['newVersion']}.jar"
+
+    if pipeline_name in API_DIFF_PIPELINES:
+        old_image = _image_from_command(update.get("preCommitReproductionCommand"))
+        old_container = _container_for_image(old_image)
+        try:
+            _copy_jar_from_container(old_container, old_jar, case_folder)
+        finally:
+            _docker(["rm", "--force", old_container], check=False)
+
+    breaking_image = _image_from_command(update.get("breakingUpdateReproductionCommand"))
+    new_container = _container_for_image(breaking_image)
+    try:
+        _copy_project_from_container(new_container, str(update["project"]), case_folder)
+        _copy_jar_from_container(new_container, new_jar, case_folder)
+    finally:
+        _docker(["rm", "--force", new_container], check=False)
+
+
+def _load_exclusion_list(path: Path) -> set[str]:
+    if not path.is_file():
+        if str(path):
+            LOG.warning("Filter list does not exist: %s", path)
+        return set()
+    return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
+
+
+def _load_benchmark(directory: Path) -> list[dict[str, Any]]:
+    if not directory.is_dir():
+        raise FileNotFoundError(f"Benchmark directory does not exist: {directory}")
+    records: list[dict[str, Any]] = []
+    for path in sorted(directory.iterdir()):
+        if not path.is_file() or path.suffix.lower() != ".json":
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record.get("failureCategory") == "COMPILATION_FAILURE":
+                records.append(record)
+        except (OSError, json.JSONDecodeError, AttributeError) as error:
+            LOG.warning("Skipping invalid benchmark record %s: %s", path, error)
+    return records
+
+
+def _load_results(path: Path) -> dict[str, Any]:
+    if not path.is_file() or not path.stat().st_size:
+        return {}
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Results file must contain a JSON object: {path}")
+    return loaded
+
+
+def _save_results(path: Path, results: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as output:
+            temporary = output.name
+            json.dump(results, output, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _remove_path(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    elif path.exists() or path.is_symlink():
+        path.unlink()
+
+
+def _reset_outputs(restart: bool, specific_files: list[str], projects_path: Path,
+                   output_path: Path, results_path: Path) -> None:
+    if not restart:
+        return
+    if specific_files:
+        results = _load_results(results_path)
+        changed = False
+        for commit in specific_files:
+            if commit in results:
+                del results[commit]
+                changed = True
+            _remove_path(projects_path / commit)
+            _remove_path(output_path / commit)
+        if changed:
+            _save_results(results_path, results)
+    else:
+        _remove_path(projects_path)
+        _remove_path(output_path)
+
+
+def _run_graph(request: dict[str, Any], graph_script: Path,
+               python_executable: str) -> dict[str, Any]:
+    request_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".json", prefix="update-workflow-case-", delete=False,
+        ) as request_file:
+            request_path = Path(request_file.name)
+            json.dump(request, request_file)
+        process = _command(
+            [python_executable, str(graph_script), str(request_path)],
+            cwd=ROOT,
+            check=False,
+        )
+        if process.returncode != 0:
+            raise RuntimeError(
+                f"LangGraph exited with code {process.returncode}:\n"
+                f"{process.stdout}\n{process.stderr}"
+            )
+        for line in process.stdout.splitlines():
+            if not line.startswith(RESULT_PREFIX):
+                LOG.info("[LangGraph] %s", line)
+        for line in process.stderr.splitlines():
+            LOG.info("[LangGraph] %s", line)
+        for line in reversed(process.stdout.splitlines()):
+            if line.startswith(RESULT_PREFIX):
+                return json.loads(line[len(RESULT_PREFIX):])
+        raise RuntimeError(f"LangGraph returned no result:\n{process.stdout}\n{process.stderr}")
+    finally:
+        if request_path:
+            request_path.unlink(missing_ok=True)
+
+
+def _read_stage_files(output_folder: Path, stage: str) -> list[str]:
+    path = output_folder / "files" / f"{stage}_Files.txt"
+    if not path.is_file():
+        return []
+    return path.read_text(encoding="utf-8").splitlines()
+
+
+def _read_stage_errors(output_folder: Path, stage: str) -> dict[str, list[str]]:
+    folder = output_folder / "errors" / stage
+    if not folder.is_dir():
+        return {}
+    return {
+        path.name: path.read_text(encoding="utf-8").splitlines()
+        for path in folder.iterdir()
+        if path.is_file()
+    }
+
+
+def _error_line(error: str) -> tuple[int, str]:
+    line, separator, message = error.partition(":")
+    if not separator:
+        raise ValueError(f"Stored error has no line separator: {error!r}")
+    return int(line), message
+
+
+def _error_metrics(prefix: dict[str, list[str]], postfix: dict[str, list[str]]) -> tuple[int, int, int]:
+    fixed = 0
+    unfixed = 0
+    new = 0
+    for file_name, prefix_lines in prefix.items():
+        remaining_postfix = list(postfix.get(file_name, []))
+        for prefix_error in sorted(prefix_lines, key=lambda item: _error_line(item)[0]):
+            prefix_line, prefix_message = _error_line(prefix_error)
+            match_index = next((
+                index for index, postfix_error in enumerate(remaining_postfix)
+                if abs(prefix_line - _error_line(postfix_error)[0]) <= 3
+                and prefix_message == _error_line(postfix_error)[1]
+            ), None)
+            if match_index is None:
+                fixed += 1
+            else:
+                unfixed += 1
+                remaining_postfix.pop(match_index)
+
+    for file_name, postfix_lines in postfix.items():
+        remaining_prefix = list(prefix.get(file_name, []))
+        if not remaining_prefix:
+            new += len(postfix_lines)
+            continue
+        for postfix_error in sorted(postfix_lines, key=lambda item: _error_line(item)[0]):
+            postfix_line, postfix_message = _error_line(postfix_error)
+            match_index = next((
+                index for index, prefix_error in enumerate(remaining_prefix)
+                if abs(postfix_line - _error_line(prefix_error)[0]) <= 3
+                and postfix_message == _error_line(prefix_error)[1]
+            ), None)
+            if match_index is None:
+                new += 1
+            else:
+                remaining_prefix.pop(match_index)
+    return fixed, unfixed, new
+
+
+def _enrich_result_metrics(result: dict[str, Any]) -> None:
+    for attempt in result.get("attempts", []):
+        output_folder = Path(attempt.get("outputFolder", ""))
+        prefix_files = _read_stage_files(output_folder, "prefix")
+        postfix_files = _read_stage_files(output_folder, "postfix")
+        prefix_errors = _read_stage_errors(output_folder, "prefix")
+        postfix_errors = _read_stage_errors(output_folder, "postfix")
+        fixed_errors, unfixed_errors, new_errors = _error_metrics(prefix_errors, postfix_errors)
+        attempt.update({
+            "prefixFiles": len(prefix_files),
+            "postfixFiles": len(postfix_files),
+            "fixedFiles": sum(file_name not in postfix_files for file_name in prefix_files),
+            "unfixedFiles": sum(file_name in postfix_files for file_name in prefix_files),
+            "newFiles": sum(file_name not in prefix_files for file_name in postfix_files),
+            "prefixErrors": sum(len(messages) for messages in prefix_errors.values()),
+            "postfixErrors": sum(len(messages) for messages in postfix_errors.values()),
+            "fixedErrors": fixed_errors,
+            "unfixedErrors": unfixed_errors,
+            "newErrors": new_errors,
+        })
+
+
+def _case_request(update: dict[str, Any], projects_path: Path,
+                  output_path: Path, max_attempts: int) -> tuple[dict[str, Any], Path]:
+    commit = str(update["breakingCommit"])
+    case_folder = projects_path / commit
+    case_folder.mkdir(parents=True, exist_ok=True)
+
+    if not any(case_folder.iterdir()):
+        _prepare_case_files(update, case_folder, os.getenv("PIPELINE", "BASELINE"))
+
+    project_name = Path(str(update["project"]))
+    project = project_name if project_name.is_absolute() else case_folder / project_name
+    project = project.resolve()
+    if not project.is_dir():
+        raise FileNotFoundError(f"Project snapshot was not found: {project}")
+
+    pipeline = {
+        "dockerImage": _image_from_command(update.get("breakingUpdateReproductionCommand")),
+        "clientFolder": str(project),
+        "logFilePath": str(project / f"{commit}.log"),
+        "branch": None,
+        "m2FolderPath": str(case_folder / "m2"),
+        "outPutPatchFolder": str(output_path),
+        "libraryName": update["updatedDependency"]["dependencyGroupID"],
+        "baseVersion": update["updatedDependency"]["previousVersion"],
+        "newVersion": update["updatedDependency"]["newVersion"],
+    }
+    request = {
+        "pipeline": pipeline,
+        "breakingUpdate": update,
+        "isBump": True,
+        "maxAttempts": max_attempts,
+    }
+    return request, project
+
+
+def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: Path,
+                  results_path: Path, max_attempts: int, graph_script: Path,
+                  python_executable: str, results: dict[str, Any]) -> bool:
+    commit = str(update["breakingCommit"])
+    try:
+        LOG.info("Processing breaking update %s", commit)
+        request, _ = _case_request(update, projects_path, output_path, max_attempts)
+        graph_result = _run_graph(request, graph_script, python_executable)
+        result = graph_result["result"]
+        _enrich_result_metrics(result)
+        result["breakingCommit"] = commit
+        with RESULT_LOCK:
+            results[commit] = result
+            _save_results(results_path, results)
+        _delete_image(_image_from_command(update.get("breakingUpdateReproductionCommand")))
+        _delete_image(_image_from_command(update.get("preCommitReproductionCommand")))
+        LOG.info("Finished %s: %s", commit, result.get("originalFailureCategory"))
+        return True
+    except Exception:
+        LOG.exception("Error processing breaking update %s", commit)
+        return False
+
+
+def main() -> int:
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(message)s")
+    _load_environment()
+
+    benchmark_path = _path_setting("BENCHMARK_PATH", "benchmark")
+    projects_path = _path_setting("PROJECTS_PATH", "projects")
+    output_base = _path_setting("OUTPUT_PATH", "output")
+    model_name = os.getenv("LLM", "gtp4o-mini")
+    safe_model_name = model_name.replace("/", "-")
+    output_path = output_base / safe_model_name
+    results_path = output_path / f"result_repair_{safe_model_name}.json"
+    java_exclusions_path = _path_setting(
+        "JAVA_VERSION_INCOMPATIBILITY_FILE", "java_incompatibility.txt"
+    )
+    api_diff_value = os.getenv("APIDIFF_FILE", "")
+    api_diff_path = _path_setting("APIDIFF_FILE", api_diff_value) if api_diff_value else None
+    restart = _boolean_setting("RESTART", True)
+    specific_files = [
+        item.strip() for item in os.getenv("SPECIFIC_FILE", "").split(",") if item.strip()
+    ]
+    pipeline_name = os.getenv("PIPELINE", "BASELINE")
+    max_attempts = int(os.getenv("MAX_ATTEMPT", "3"))
+    worker_count = max(1, int(os.getenv("BATCH_WORKERS", "4")))
+    python_executable = os.getenv("PYTHON_EXECUTABLE", "python3")
+    graph_script = _path_setting("LANGGRAPH_SCRIPT", "core/src/main/python/update_graph.py")
+    if not graph_script.is_file():
+        raise FileNotFoundError(f"LangGraph script does not exist: {graph_script}")
+
+    _reset_outputs(restart, specific_files, projects_path, output_path, results_path)
+    projects_path.mkdir(parents=True, exist_ok=True)
+    output_path.mkdir(parents=True, exist_ok=True)
+    results = _load_results(results_path)
+    _save_results(results_path, results)
+
+    updates = _load_benchmark(benchmark_path)
+    java_exclusions = _load_exclusion_list(java_exclusions_path)
+    api_diff_commits = _load_exclusion_list(api_diff_path) if api_diff_path else set()
+    requested = set(specific_files)
+
+    selected: list[dict[str, Any]] = []
+    seen_commits: set[str] = set()
+    for update in updates:
+        commit = str(update.get("breakingCommit", ""))
+        if not commit or commit in seen_commits:
+            continue
+        if commit in java_exclusions or commit in results:
+            continue
+        if requested and commit not in requested:
+            continue
+        if not requested and commit not in api_diff_commits:
+            continue
+        selected.append(update)
+        seen_commits.add(commit)
+
+    LOG.info(
+        "Starting LangGraph batch: pipeline=%s model=%s cases=%d workers=%d",
+        pipeline_name, model_name, len(selected), worker_count,
+    )
+    if not selected:
+        LOG.info("No eligible benchmark cases found")
+        _save_results(results_path, results)
+        return 0
+
+    completed = 0
+    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="update-workflow-case") as executor:
+        futures = {
+            executor.submit(
+                _process_case,
+                update,
+                projects_path=projects_path,
+                output_path=output_path,
+                results_path=results_path,
+                max_attempts=max_attempts,
+                graph_script=graph_script,
+                python_executable=python_executable,
+                results=results,
+            ): update["breakingCommit"]
+            for update in selected
+        }
+        for future in as_completed(futures):
+            if future.result():
+                completed += 1
+
+    LOG.info("Finished batch: %d/%d cases completed", completed, len(selected))
+    return 0 if completed == len(selected) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

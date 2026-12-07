@@ -1,0 +1,1 @@
+Place BUMP benchmark case JSON files in this directory, or set `BENCHMARK_PATH` in `.env` to the directory containing them. Each record must include the repository/project data and Docker reproduction commands expected by `BreakingUpdate`.
