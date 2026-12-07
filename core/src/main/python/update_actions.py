@@ -177,8 +177,13 @@ def _commit_project_to_image(image: str, project: Path) -> str:
 
 def _create_java_version_image(project: Path, java_version: str) -> str:
     project_name = project.resolve().name
+    # Scope the tag to the case, not just the project. BUMP carries many
+    # breaking commits per upstream project, so a project-only tag let
+    # concurrent batch workers overwrite each other's images.
+    case_id = project.resolve().parent.name
     base_image = JAVA_17_IMAGE if java_version == "Java 17" else JAVA_BASE_IMAGE
-    image_tag = f"{project_name.lower()}:{'breaking-update-java-17' if java_version == 'Java 17' else 'base'}"
+    tag_suffix = "breaking-update-java-17" if java_version == "Java 17" else "base"
+    image_tag = f"{case_id}-{project_name}".lower() + f":{tag_suffix}"
     _ensure_image(base_image)
     container = _docker([
         "create", "--workdir", f"/{project_name}", base_image,

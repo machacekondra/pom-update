@@ -1,9 +1,27 @@
+# Secrets and local configuration.
+# `**/.env` matches that exact name only, so .env.bak / .env.local were not
+# covered; match the whole family and re-admit the checked-in template.
 **/.env
+**/.env.*
+!.env.example
+
+# Python
 .venv/
+venv/
+env/
 __pycache__/
 *.py[cod]
+
+# Maven
 **/target/
 **/dependency-reduced-pom.xml
+
+# Run artifacts
 projects/
 output/
 costs_*.json
+
+# Editors and OS
+.DS_Store
+.idea/
+*.iml
