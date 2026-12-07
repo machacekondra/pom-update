@@ -400,9 +400,15 @@ def _make_prompt(pipeline_name: str, source: str,
             error_lines.append(f"{message}\n{additional}")
             seen_errors.add(message)
         if "API_DIFF" in pipeline_name and api_result:
+            # constructType describes the error site (the Spoon code element),
+            # so the helper writes it on the error rather than on each change.
+            # Reading it off the change never matched and always yielded the
+            # literal "Construct" -- and since categoryTypes is empty for every
+            # ADD, that fallback was the common path, not the rare one.
+            construct_type = error.get("constructType") or "Construct"
             for change in error.get("apiChanges", []):
                 categories = change.get("categoryTypes") or []
-                change_type = _api_change_type(categories[0]) if categories else change.get("constructType", "Construct")
+                change_type = _api_change_type(categories[0]) if categories else construct_type
                 line = f"{change_type} {change.get('element', '')} has been {change.get('action', '')} in the new version of the dependency."
                 if line not in seen_api:
                     api_lines.append(line)

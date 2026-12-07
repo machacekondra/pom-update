@@ -41,141 +41,145 @@ public class JApiCmpAnalyze {
         filter.filter(jApiClasses);
         Set<ApiChange> libraryChanges = new HashSet<>();
 
-        //list of classes
-        jApiClasses.forEach(jApiClass -> {
+        // One pass over the changed classes. This used to be a forEach over
+        // jApiClasses wrapping a second full iteration of the same list, with
+        // the outer loop variable unused, so every class was analysed once per
+        // class in the diff. The HashSet hid that in the output, but the cost
+        // was quadratic in the number of changed classes.
+        jApiClasses.forEach(jApiClass1 -> {
 
+            jApiClass1.getCompatibilityChanges().forEach(j -> {
 
-            //read incompatible changes
-//            jApiClass.getCompatibilityChanges().forEach(jApiCompatibilityChange -> {
+                if (jApiClass1.getChangeStatus().equals(JApiChangeStatus.NEW)) {
+                    libraryChanges.add(
+                            new ApiChange()
+                                    .setAction(ApiChangeType.ADD)
+                                    .setModifier(jApiClass1.getNewClass().get().getModifiers())
+                                    .setElement(jApiClass1.getNewClass().get().getName())
+                                    .setCategory(jApiClass1.getCompatibilityChanges())
+                                    .setName(jApiClass1.getNewClass().get().getSimpleName())
+                                    .setNewVersion(newApi)
+                                    .setOldVersion(oldApi)
+                                    .setLongName(jApiClass1.getNewClass().get().getName())
 
-            //go for each change
-            jApiClasses.iterator().forEachRemaining(jApiClass1 -> {
-
-                jApiClass1.getCompatibilityChanges().forEach(j -> {
-
-                    if (jApiClass1.getChangeStatus().equals(JApiChangeStatus.NEW)) {
-                        libraryChanges.add(
-                                new ApiChange()
-                                        .setAction(ApiChangeType.ADD)
-                                        .setModifier(jApiClass1.getNewClass().get().getModifiers())
-                                        .setElement(jApiClass1.getNewClass().get().getName())
-                                        .setCategory(jApiClass1.getCompatibilityChanges())
-                                        .setName(jApiClass1.getNewClass().get().getSimpleName())
-                                        .setNewVersion(newApi)
-                                        .setOldVersion(oldApi)
-                                        .setLongName(jApiClass1.getNewClass().get().getName())
-
-                        );
-                    } else {
-                        libraryChanges.add(
-                                new ApiChange()
-                                        .setAction(ApiChangeType.REMOVE)
-                                        .setModifier(jApiClass1.getOldClass().get().getModifiers())
-                                        .setElement(jApiClass1.getOldClass().get().getName())
-                                        .setCategory(jApiClass1.getCompatibilityChanges())
-                                        .setName(jApiClass1.getOldClass().get().getSimpleName())
-                                        .setNewVersion(newApi)
-                                        .setOldVersion(oldApi)
-                                        .setLongName(jApiClass1.getOldClass().get().getName())
-                        );
-                    }
-                });
-
-                jApiClass1.getConstructors().forEach(jApiConstructor -> {
-                    String longName = jApiConstructor.getjApiClass().getFullyQualifiedName() + "." + jApiConstructor.getName();
-
-                    if (jApiConstructor.getChangeStatus().equals(JApiChangeStatus.NEW)
-                            || jApiConstructor.getChangeStatus().equals(JApiChangeStatus.MODIFIED)) {
-                        libraryChanges.add(
-                                new ApiChange()
-                                        .setAction(ApiChangeType.ADD)
-                                        .setModifier(jApiConstructor.getNewConstructor().get().getModifiers())
-                                        .setReturnType(jApiConstructor.getName())
-                                        .setElement(jApiConstructor.getNewConstructor().get().getLongName())
-                                        .setCategory(jApiConstructor.getCompatibilityChanges())
-                                        .setName(jApiConstructor.getName())
-                                        .setNewVersion(newApi)
-                                        .setOldVersion(oldApi)
-                                        .setLongName(longName)
-                        );
-                    } else if (jApiConstructor.getChangeStatus().equals(JApiChangeStatus.REMOVED)
-                            || jApiConstructor.getChangeStatus().equals(JApiChangeStatus.MODIFIED)) {
-                        libraryChanges.add(
-                                new ApiChange()
-                                        .setAction(ApiChangeType.REMOVE)
-                                        .setModifier(jApiConstructor.getOldConstructor().get().getModifiers())
-                                        .setReturnType(jApiConstructor.getName())
-                                        .setElement(jApiConstructor.getOldConstructor().get().getLongName())
-                                        .setCategory(jApiConstructor.getCompatibilityChanges())
-                                        .setName(jApiConstructor.getName())
-                                        .setNewVersion(newApi)
-                                        .setOldVersion(oldApi)
-                                        .setLongName(longName)
-                        );
-                    }
-                });
-
-                //get methods
-                jApiClass1.getMethods().forEach(jApiMethod -> {
-
-                    String longName = jApiMethod.getjApiClass().getFullyQualifiedName() + "." + jApiMethod.getName();
-                    if (jApiMethod.getChangeStatus().equals(JApiChangeStatus.NEW)) {
-                        libraryChanges.add(
-                                new ApiChange()
-                                        .setAction(ApiChangeType.ADD)
-                                        .setModifier(jApiMethod.getNewMethod().get().getModifiers())
-                                        .setReturnType(this.getReturnType(jApiMethod.getNewMethod().get().getSignature()))
-                                        .setElement(jApiMethod.getNewMethod().get().getLongName())
-                                        .setCategory(jApiMethod.getCompatibilityChanges())
-                                        .setName(jApiMethod.getName())
-                                        .setNewVersion(newApi)
-                                        .setOldVersion(oldApi)
-                                        .setLongName(longName)
-                        );
-                    } else if (jApiMethod.getChangeStatus().equals(JApiChangeStatus.REMOVED)) {
-                        libraryChanges.add(
-                                new ApiChange()
-                                        .setAction(ApiChangeType.REMOVE)
-                                        .setModifier(jApiMethod.getOldMethod().get().getModifiers())
-                                        .setReturnType(this.getReturnType(jApiMethod.getOldMethod().get().getSignature()))
-                                        .setElement(jApiMethod.getOldMethod().get().getLongName())
-                                        .setCategory(jApiMethod.getCompatibilityChanges())
-                                        .setName(jApiMethod.getName())
-                                        .setNewVersion(newApi)
-                                        .setOldVersion(oldApi)
-                                        .setLongName(longName)
-                        );
-                    } else if (jApiMethod.getChangeStatus().equals(JApiChangeStatus.MODIFIED)) {
-                        // System.out.println("MODIFIED: " + jApiMethod.getOldMethod().get().getLongName());
-                        libraryChanges.add(
-                                new ApiChange()
-                                        .setAction(ApiChangeType.REMOVE)
-                                        .setModifier(jApiMethod.getOldMethod().get().getModifiers())
-                                        .setReturnType(this.getReturnType(jApiMethod.getOldMethod().get().getSignature()))
-                                        .setElement(jApiMethod.getOldMethod().get().getLongName())
-                                        .setCategory(jApiMethod.getCompatibilityChanges())
-                                        .setName(jApiMethod.getName())
-                                        .setNewVersion(newApi)
-                                        .setOldVersion(oldApi)
-                                        .setLongName(longName)
-                        );
-                        libraryChanges.add(
-                                new ApiChange()
-                                        .setAction(ApiChangeType.ADD)
-                                        .setModifier(jApiMethod.getNewMethod().get().getModifiers())
-                                        .setReturnType(this.getReturnType(jApiMethod.getNewMethod().get().getSignature()))
-                                        .setElement(jApiMethod.getNewMethod().get().getLongName())
-                                        .setCategory(jApiMethod.getCompatibilityChanges())
-                                        .setName(jApiMethod.getName())
-                                        .setNewVersion(newApi)
-                                        .setOldVersion(oldApi)
-                                        .setLongName(longName)
-                        );
-                    }
-                });
-
+                    );
+                } else {
+                    libraryChanges.add(
+                            new ApiChange()
+                                    .setAction(ApiChangeType.REMOVE)
+                                    .setModifier(jApiClass1.getOldClass().get().getModifiers())
+                                    .setElement(jApiClass1.getOldClass().get().getName())
+                                    .setCategory(jApiClass1.getCompatibilityChanges())
+                                    .setName(jApiClass1.getOldClass().get().getSimpleName())
+                                    .setNewVersion(newApi)
+                                    .setOldVersion(oldApi)
+                                    .setLongName(jApiClass1.getOldClass().get().getName())
+                    );
+                }
             });
-//            });
+
+            jApiClass1.getConstructors().forEach(jApiConstructor -> {
+                String longName = jApiConstructor.getjApiClass().getFullyQualifiedName() + "." + jApiConstructor.getName();
+
+                if (jApiConstructor.getChangeStatus().equals(JApiChangeStatus.NEW)
+                        || jApiConstructor.getChangeStatus().equals(JApiChangeStatus.MODIFIED)) {
+                    libraryChanges.add(
+                            new ApiChange()
+                                    .setAction(ApiChangeType.ADD)
+                                    .setModifier(jApiConstructor.getNewConstructor().get().getModifiers())
+                                    .setReturnType(jApiConstructor.getName())
+                                    .setElement(jApiConstructor.getNewConstructor().get().getLongName())
+                                    .setCategory(jApiConstructor.getCompatibilityChanges())
+                                    .setName(jApiConstructor.getName())
+                                    .setNewVersion(newApi)
+                                    .setOldVersion(oldApi)
+                                    .setLongName(longName)
+                    );
+                }
+                // Deliberately a second `if`, not an `else if`: MODIFIED
+                // means the old signature went away *and* a new one
+                // arrived, so it has to produce both an ADD and a REMOVE,
+                // the way the method handling below already does. As an
+                // `else if` the MODIFIED case was unreachable here -- the
+                // ADD branch above had already consumed it -- so the
+                // prompt was never told the old constructor disappeared,
+                // which is the main repair signal for constructors.
+                if (jApiConstructor.getChangeStatus().equals(JApiChangeStatus.REMOVED)
+                        || jApiConstructor.getChangeStatus().equals(JApiChangeStatus.MODIFIED)) {
+                    libraryChanges.add(
+                            new ApiChange()
+                                    .setAction(ApiChangeType.REMOVE)
+                                    .setModifier(jApiConstructor.getOldConstructor().get().getModifiers())
+                                    .setReturnType(jApiConstructor.getName())
+                                    .setElement(jApiConstructor.getOldConstructor().get().getLongName())
+                                    .setCategory(jApiConstructor.getCompatibilityChanges())
+                                    .setName(jApiConstructor.getName())
+                                    .setNewVersion(newApi)
+                                    .setOldVersion(oldApi)
+                                    .setLongName(longName)
+                    );
+                }
+            });
+
+            //get methods
+            jApiClass1.getMethods().forEach(jApiMethod -> {
+
+                String longName = jApiMethod.getjApiClass().getFullyQualifiedName() + "." + jApiMethod.getName();
+                if (jApiMethod.getChangeStatus().equals(JApiChangeStatus.NEW)) {
+                    libraryChanges.add(
+                            new ApiChange()
+                                    .setAction(ApiChangeType.ADD)
+                                    .setModifier(jApiMethod.getNewMethod().get().getModifiers())
+                                    .setReturnType(this.getReturnType(jApiMethod.getNewMethod().get().getSignature()))
+                                    .setElement(jApiMethod.getNewMethod().get().getLongName())
+                                    .setCategory(jApiMethod.getCompatibilityChanges())
+                                    .setName(jApiMethod.getName())
+                                    .setNewVersion(newApi)
+                                    .setOldVersion(oldApi)
+                                    .setLongName(longName)
+                    );
+                } else if (jApiMethod.getChangeStatus().equals(JApiChangeStatus.REMOVED)) {
+                    libraryChanges.add(
+                            new ApiChange()
+                                    .setAction(ApiChangeType.REMOVE)
+                                    .setModifier(jApiMethod.getOldMethod().get().getModifiers())
+                                    .setReturnType(this.getReturnType(jApiMethod.getOldMethod().get().getSignature()))
+                                    .setElement(jApiMethod.getOldMethod().get().getLongName())
+                                    .setCategory(jApiMethod.getCompatibilityChanges())
+                                    .setName(jApiMethod.getName())
+                                    .setNewVersion(newApi)
+                                    .setOldVersion(oldApi)
+                                    .setLongName(longName)
+                    );
+                } else if (jApiMethod.getChangeStatus().equals(JApiChangeStatus.MODIFIED)) {
+                    // System.out.println("MODIFIED: " + jApiMethod.getOldMethod().get().getLongName());
+                    libraryChanges.add(
+                            new ApiChange()
+                                    .setAction(ApiChangeType.REMOVE)
+                                    .setModifier(jApiMethod.getOldMethod().get().getModifiers())
+                                    .setReturnType(this.getReturnType(jApiMethod.getOldMethod().get().getSignature()))
+                                    .setElement(jApiMethod.getOldMethod().get().getLongName())
+                                    .setCategory(jApiMethod.getCompatibilityChanges())
+                                    .setName(jApiMethod.getName())
+                                    .setNewVersion(newApi)
+                                    .setOldVersion(oldApi)
+                                    .setLongName(longName)
+                    );
+                    libraryChanges.add(
+                            new ApiChange()
+                                    .setAction(ApiChangeType.ADD)
+                                    .setModifier(jApiMethod.getNewMethod().get().getModifiers())
+                                    .setReturnType(this.getReturnType(jApiMethod.getNewMethod().get().getSignature()))
+                                    .setElement(jApiMethod.getNewMethod().get().getLongName())
+                                    .setCategory(jApiMethod.getCompatibilityChanges())
+                                    .setName(jApiMethod.getName())
+                                    .setNewVersion(newApi)
+                                    .setOldVersion(oldApi)
+                                    .setLongName(longName)
+                    );
+                }
+            });
+
         });
 
         return libraryChanges;

@@ -92,11 +92,35 @@ public class SpoonUtilities {
     }
 
 
+    /**
+     * Error line positions arrive as strings from the Python caller, and the
+     * helper substitutes "" for any key the request omitted. Parsing that
+     * unguarded let a single malformed error throw out of a forEach lambda and
+     * kill the entire repair attempt, so treat it as "no known line" instead.
+     *
+     * @return the 1-based line, or -1 if it is missing or not a number
+     */
+    private static int parseLinePosition(String clientLinePosition) {
+        if (clientLinePosition == null) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(clientLinePosition.trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     public Set<CtElement> localizeErrorInfoElements(ErrorInfo errorInfo) {
+
+        int linePosition = parseLinePosition(errorInfo.getClientLinePosition());
+        if (linePosition < 0) {
+            return Collections.emptySet();
+        }
 
         // Get all elements from the client application code
         Set<CtElement> rootElement = this.localizeElementFromTheClientApplicationCode(
-                Integer.parseInt(errorInfo.getClientLinePosition()),
+                linePosition,
                 errorInfo.getFileName()
         );
         if (rootElement.isEmpty()) {
@@ -227,7 +251,10 @@ public class SpoonUtilities {
     private boolean containsAnError(CtElement element, ErrorInfo errorInfo) {
         int startLineNumber = this.getRealLinePosition(element);
         int endLineNumber = element.getPosition().getEndLine();
-        int errorLineNumber = Integer.parseInt(errorInfo.getClientLinePosition());
+        int errorLineNumber = parseLinePosition(errorInfo.getClientLinePosition());
+        if (errorLineNumber < 0) {
+            return false;
+        }
 
         return errorLineNumber >= startLineNumber && errorLineNumber <= endLineNumber;
 
