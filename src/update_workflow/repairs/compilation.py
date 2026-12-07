@@ -1,0 +1,110 @@
+"""Compilation-failure repair: prompt a model, apply the patch, rebuild."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+from ..config import PipelineFlags
+from ..docker import commit_project_to_image, ensure_image, reproduce
+from ..git import commit_changes, new_branch
+from ..llm.invoke import request_model
+from ..maven import classify_log, parse_maven_errors, source_file
+from ..patches import store_errors
+from ..process import run
+from ..prompts import extract_class, make_fix_you_prompt, make_prompt
+from ..spoon import extract_spoon_japicmp
+from ._common import DOCKER_BUILD_RETRIES, prepare
+
+
+def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
+    """Ask the model for a patch, apply it, and rebuild.
+
+    Returns a state delta. Omitting dockerImage/logFilePath leaves them
+    unchanged, which is what the early "nothing to do" exits want.
+    """
+    prepare(state)
+    pipeline = state["pipeline"]
+    project = Path(pipeline["clientFolder"])
+    log_path = Path(state["logFilePath"])
+    docker_image = state["dockerImage"]
+    patch_folder = Path(state["patchFolder"])
+    category = state["failureCategory"]
+    previous_category = state.get("previousFailureCategory")
+    prior_attempt = max(0, int(state.get("attemptNumber", 1)) - 1)
+
+    if previous_category != category:
+        previous_category = category
+        new_branch(project, f"repair_direct_compilation_failure_{prior_attempt}")
+    ensure_image(docker_image)
+
+    flags = PipelineFlags.from_env()
+    api_result = extract_spoon_japicmp(state) if flags.api_diff else None
+    error_map = api_result.get("files", {}) if api_result else parse_maven_errors(log_path)
+    if not error_map:
+        return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
+    store_errors(patch_folder, "prefix", error_map)
+
+    changed = False
+    for error_path, errors in error_map.items():
+        if not errors:
+            continue
+        source_path = source_file(project, error_path)
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Could not find source file for Maven error {error_path}: {source_path}")
+        if flags.api_diff and not any(error.get("apiChanges") for error in errors):
+            return {"failureCategory": "NOT_APIDIFF", "previousFailureCategory": previous_category}
+
+        original = source_path.read_text(encoding="utf-8", errors="replace")
+        if flags.fix_you:
+            prompt = make_fix_you_prompt(original, errors, pipeline, source_path.name)
+        else:
+            prompt = make_prompt(flags, original, errors, api_result)
+        file_stem = source_path.name
+        prompt_path = patch_folder / "prompts" / f"{file_stem}_prompt.txt"
+        prompt_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt_path.write_text(prompt, encoding="utf-8")
+        response = request_model(prompt_path)
+        response_path = patch_folder / "responses" / f"{file_stem}_model_response.txt"
+        response_path.parent.mkdir(parents=True, exist_ok=True)
+        response_path.write_text(response, encoding="utf-8")
+        updated_content = extract_class(response, flags)
+        if updated_content is None:
+            return {"failureCategory": "ERROR_MODEL_RESPONSE", "previousFailureCategory": previous_category}
+        (response_path.parent / f"{file_stem}_response.txt").write_text(updated_content, encoding="utf-8")
+
+        updated_path = patch_folder / "updated" / file_stem
+        original_path = patch_folder / "original" / file_stem
+        updated_path.parent.mkdir(parents=True, exist_ok=True)
+        original_path.parent.mkdir(parents=True, exist_ok=True)
+        updated_path.write_text(updated_content, encoding="utf-8")
+        original_path.write_text(original, encoding="utf-8")
+        diff_path = patch_folder / "diffs" / f"{file_stem}_diff.txt"
+        diff_path.parent.mkdir(parents=True, exist_ok=True)
+        diff = run(["diff", "-w", "-t", str(original_path), str(updated_path)], check=False)
+        diff_path.write_text(diff.stdout, encoding="utf-8")
+        if diff.stdout:
+            shutil.copyfile(updated_path, source_path)
+            changed = True
+
+    if not changed:
+        return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
+
+    commit_changes(project, f"Direct compilation failure repair attempt {prior_attempt}")
+    updated_image = commit_project_to_image(docker_image, project) or docker_image
+    new_log_path = patch_folder / "output.log"
+    reproduce(updated_image, project, new_log_path, DOCKER_BUILD_RETRIES)
+
+    post_state = {**state, "dockerImage": updated_image, "logFilePath": str(new_log_path)}
+    if flags.api_diff:
+        post_errors = extract_spoon_japicmp(post_state).get("files", {})
+    else:
+        post_errors = parse_maven_errors(new_log_path)
+    store_errors(patch_folder, "postfix", post_errors)
+    return {
+        "failureCategory": classify_log(new_log_path),
+        "previousFailureCategory": category,
+        "dockerImage": updated_image,
+        "logFilePath": str(new_log_path),
+    }

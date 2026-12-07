@@ -1,5 +1,5 @@
 from dotenv import load_dotenv
-from typing import Any, List
+from typing import Any
 
 import os
 import anthropic

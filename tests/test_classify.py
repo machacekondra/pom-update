@@ -7,7 +7,7 @@ ordering, same UNKNOWN_FAILURE fallback.
 
 import pytest
 
-from update_workflow.actions import classify_log
+from update_workflow.maven import classify_log
 
 CASES = [
     ("JAVA_VERSION_FAILURE",

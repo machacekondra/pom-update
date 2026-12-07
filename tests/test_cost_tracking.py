@@ -3,9 +3,8 @@
 import json
 import subprocess
 import sys
-from pathlib import Path
 
-from update_workflow.llm.client import COST_FIELDS, LLMResolver, update_costs
+from update_workflow.llm.client import LLMResolver
 from update_workflow.llm.providers.openrouter import OpenRouterModels
 
 WRITER = """\

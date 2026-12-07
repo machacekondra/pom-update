@@ -21,17 +21,11 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from .actions import subprocess_env
+from .config import PipelineFlags, subprocess_env
 
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
-API_DIFF_PIPELINES = {
-    "BASELINE_API_DIFF",
-    "BASELINE_API_DIFF_BUGGY",
-    "BASELINE_COT_API_DIFF",
-    "BASELINE_COT_API_DIFF_BUGGY",
-}
 LOG = logging.getLogger("update-workflow.batch")
 RESULT_LOCK = threading.Lock()
 
@@ -143,13 +137,13 @@ def _copy_project_from_container(container: str, project_path: str, target_folde
     _docker(["cp", f"{container}:{docker_source}/.", str(target)])
 
 
-def _prepare_case_files(update: dict[str, Any], case_folder: Path, pipeline_name: str) -> None:
+def _prepare_case_files(update: dict[str, Any], case_folder: Path, flags: PipelineFlags) -> None:
     dependency = update["updatedDependency"]
     artifact = dependency["dependencyArtifactID"]
     old_jar = f"{artifact}-{dependency['previousVersion']}.jar"
     new_jar = f"{artifact}-{dependency['newVersion']}.jar"
 
-    if pipeline_name in API_DIFF_PIPELINES:
+    if flags.api_diff:
         old_image = _image_from_command(update.get("preCommitReproductionCommand"))
         old_container = _container_for_image(old_image)
         try:
@@ -371,7 +365,7 @@ def _case_request(update: dict[str, Any], projects_path: Path,
     case_folder.mkdir(parents=True, exist_ok=True)
 
     if not any(case_folder.iterdir()):
-        _prepare_case_files(update, case_folder, os.getenv("PIPELINE", "BASELINE"))
+        _prepare_case_files(update, case_folder, PipelineFlags.from_env())
 
     project_name = Path(str(update["project"]))
     project = project_name if project_name.is_absolute() else case_folder / project_name
@@ -444,7 +438,8 @@ def main() -> int:
     specific_files = [
         item.strip() for item in os.getenv("SPECIFIC_FILE", "").split(",") if item.strip()
     ]
-    pipeline_name = os.getenv("PIPELINE", "BASELINE")
+    # Parsed early so a bad PIPELINE fails before any Docker work.
+    pipeline_name = PipelineFlags.from_env().name
     max_attempts = int(os.getenv("MAX_ATTEMPT", "3"))
     worker_count = max(1, int(os.getenv("BATCH_WORKERS", "4")))
     python_executable = os.getenv("PYTHON_EXECUTABLE", "python3")

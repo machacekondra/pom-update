@@ -42,8 +42,13 @@ invoke the helper.
 ```
 src/update_workflow/      the workflow package
   graph.py                LangGraph state machine
-  actions.py              classifier, Git/Docker actions, prompts, patching
   batch.py                batch runner over benchmark records
+  config.py               environment and PIPELINE flags
+  maven.py                log classification and error extraction
+  docker.py  git.py       image/container and checkout operations
+  prompts.py  patches.py  prompt building, patch-folder bookkeeping
+  spoon.py                bridge to the Java helper
+  repairs/                one module per repairable category
   llm/client.py           provider dispatch and cost accounting
   llm/providers/          one module per model provider
 java/src/main/java/       Spoon/japicmp helper (io.github.projectlightpath.SpoonJapicmpHelper)

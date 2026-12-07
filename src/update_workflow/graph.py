@@ -23,13 +23,9 @@ from typing import Annotated, Any, Callable, TypedDict
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
-from .actions import (
-    classify_log,
-    initialize_patch_folder,
-    repair_compilation,
-    repair_java_version,
-    repair_werror,
-)
+from .maven import classify_log
+from .patches import initialize_patch_folder
+from .repairs import repair_compilation, repair_java_version, repair_werror
 
 GRAPH_RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
 

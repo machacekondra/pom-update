@@ -1,10 +1,7 @@
 """Maven error-log parsing and patch-folder bookkeeping."""
 
-from update_workflow.actions import (
-    _parse_maven_errors,
-    _store_errors,
-    initialize_patch_folder,
-)
+from update_workflow.maven import parse_maven_errors
+from update_workflow.patches import initialize_patch_folder, store_errors
 
 LOG = """\
 [INFO] Compiling 3 source files
@@ -20,7 +17,7 @@ def test_parses_errors_grouped_by_file(tmp_path):
     log = tmp_path / "maven.log"
     log.write_text(LOG, encoding="utf-8")
 
-    errors = _parse_maven_errors(log)
+    errors = parse_maven_errors(log)
 
     assert list(errors) == ["/demo/src/main/java/com/example/Client.java"]
     entries = errors["/demo/src/main/java/com/example/Client.java"]
@@ -39,7 +36,7 @@ def test_store_errors_round_trips_to_the_batch_reader(tmp_path):
     log.write_text(LOG, encoding="utf-8")
     patch_folder = tmp_path / "patch1"
 
-    _store_errors(patch_folder, "prefix", _parse_maven_errors(log))
+    store_errors(patch_folder, "prefix", parse_maven_errors(log))
 
     assert _read_stage_files(patch_folder, "prefix") == [
         "/demo/src/main/java/com/example/Client.java"
