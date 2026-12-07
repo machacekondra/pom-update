@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from update_actions import classify_log, initialize_patch_folder, repair_attempt
+from .actions import classify_log, initialize_patch_folder, repair_attempt
 
 
 GRAPH_RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
@@ -191,7 +191,7 @@ def build_graph():
 
 def main() -> int:
     if len(sys.argv) != 2:
-        raise SystemExit("Usage: update_graph.py <case-request.json>")
+        raise SystemExit("Usage: python -m update_workflow.graph <case-request.json>")
 
     request_path = Path(sys.argv[1])
     request = json.loads(request_path.read_text(encoding="utf-8"))

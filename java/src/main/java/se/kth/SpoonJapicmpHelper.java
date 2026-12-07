@@ -2,7 +2,7 @@ package se.kth;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import se.kth.Util.ConstructType;
+import se.kth.util.ConstructType;
 import se.kth.failure_detection.DetectedFileWithErrors;
 import se.kth.japicmp_analyzer.ApiChange;
 import se.kth.japicmp_analyzer.JApiCmpAnalyze;

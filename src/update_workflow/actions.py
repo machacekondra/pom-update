@@ -18,7 +18,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[2]
 JAVA_BASE_IMAGE = "ghcr.io/chains-project/breaking-updates:base-image"
 JAVA_17_IMAGE = f"{JAVA_BASE_IMAGE}-java-17"
 JAVA_CLASS_VERSIONS = {
@@ -50,7 +50,7 @@ JAVA_VERSION_RE = re.compile(r"class file has wrong version (\d+\.\d+), should b
 
 def _load_config() -> None:
     load_dotenv(ROOT / ".env", override=False)
-    os.environ.setdefault("UPDATE_WORKFLOW_JAVA_CLASSPATH", "core/target/SpoonJapicmpHelper.jar")
+    os.environ.setdefault("UPDATE_WORKFLOW_JAVA_CLASSPATH", "target/SpoonJapicmpHelper.jar")
 
 
 def classify_log(log_path: str | Path) -> str:
@@ -470,13 +470,30 @@ def _buggy_line_from_source(source: str, error: dict[str, Any]) -> str:
         return ""
 
 
+def subprocess_env() -> dict[str, str]:
+    """Environment that can import update_workflow without installing it.
+
+    Child processes run as `python -m update_workflow....`, which needs the
+    package on the path. Prepending src/ makes that work from a plain
+    checkout as well as from `pip install -e .`.
+    """
+    env = os.environ.copy()
+    source_root = str(ROOT / "src")
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{source_root}{os.pathsep}{existing}" if existing else source_root
+    return env
+
+
 def _request_model(prompt_path: Path) -> str:
     _load_config()
     python_executable = os.getenv("PYTHON_EXECUTABLE", "python3")
-    script = Path(os.getenv("PYTHON_SCRIPT", str(ROOT / "llm" / "call_llm.py")))
-    if not script.is_absolute():
-        script = ROOT / script
-    process = _run([python_executable, str(script), str(prompt_path)], cwd=ROOT, check=False)
+    module = os.getenv("LLM_CLIENT_MODULE", "update_workflow.llm.client")
+    process = _run(
+        [python_executable, "-m", module, str(prompt_path)],
+        cwd=ROOT,
+        check=False,
+        env=subprocess_env(),
+    )
     if process.returncode != 0:
         raise RuntimeError(f"LLM call failed ({process.returncode}):\n{process.stdout}\n{process.stderr}")
     return process.stdout

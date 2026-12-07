@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "update-workflow"
+version = "1.0.0"
+description = "LangGraph repair runner for breaking Maven dependency updates"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "langgraph>=1.0,<2.0",
+    "python-dotenv>=1.0,<2.0",
+    "openai>=1.0,<3.0",
+    "anthropic>=0.30,<1.0",
+    # Legacy SDK, superseded by `google-genai`. llm/providers/gemini.py still
+    # uses the google.generativeai API, so migrating is a code change.
+    "google-generativeai>=0.8,<1.0",
+    "requests>=2.31,<3.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+update-workflow = "update_workflow.batch:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -5,10 +5,10 @@ import os
 from enum import Enum
 from dotenv import load_dotenv
 
-from models.gemini import GoogleModels, extract_text
-from models.openai import OpenAiModel
-from models.anthropic import AnthropicModel
-from models.openrouter import OpenRouterModels
+from .providers.gemini import GoogleModels, extract_text
+from .providers.openai import OpenAiModel
+from .providers.anthropic import AnthropicModel
+from .providers.openrouter import OpenRouterModels
 
 
 class LLMType(Enum):

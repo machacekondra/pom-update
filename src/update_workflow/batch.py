@@ -21,8 +21,10 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from .actions import subprocess_env
 
-ROOT = Path(__file__).resolve().parents[4]
+
+ROOT = Path(__file__).resolve().parents[2]
 RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
 API_DIFF_PIPELINES = {
     "BASELINE_API_DIFF",
@@ -36,7 +38,7 @@ RESULT_LOCK = threading.Lock()
 
 def _load_environment() -> None:
     load_dotenv(ROOT / ".env", override=False)
-    os.environ.setdefault("UPDATE_WORKFLOW_JAVA_CLASSPATH", "core/target/SpoonJapicmpHelper.jar")
+    os.environ.setdefault("UPDATE_WORKFLOW_JAVA_CLASSPATH", "target/SpoonJapicmpHelper.jar")
 
 
 def _path_setting(name: str, default: str) -> Path:
@@ -50,10 +52,12 @@ def _boolean_setting(name: str, default: bool) -> bool:
 
 
 def _command(command: list[str], *, check: bool = True,
-             cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+             cwd: Path | None = None,
+             env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     process = subprocess.run(
         command,
         cwd=cwd,
+        env=env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -241,7 +245,7 @@ def _reset_outputs(restart: bool, specific_files: list[str], projects_path: Path
         _remove_path(output_path)
 
 
-def _run_graph(request: dict[str, Any], graph_script: Path,
+def _run_graph(request: dict[str, Any], graph_module: str,
                python_executable: str) -> dict[str, Any]:
     request_path: Path | None = None
     try:
@@ -251,9 +255,10 @@ def _run_graph(request: dict[str, Any], graph_script: Path,
             request_path = Path(request_file.name)
             json.dump(request, request_file)
         process = _command(
-            [python_executable, str(graph_script), str(request_path)],
+            [python_executable, "-m", graph_module, str(request_path)],
             cwd=ROOT,
             check=False,
+            env=subprocess_env(),
         )
         if process.returncode != 0:
             raise RuntimeError(
@@ -395,13 +400,13 @@ def _case_request(update: dict[str, Any], projects_path: Path,
 
 
 def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: Path,
-                  results_path: Path, max_attempts: int, graph_script: Path,
+                  results_path: Path, max_attempts: int, graph_module: str,
                   python_executable: str, results: dict[str, Any]) -> bool:
     commit = str(update["breakingCommit"])
     try:
         LOG.info("Processing breaking update %s", commit)
         request, _ = _case_request(update, projects_path, output_path, max_attempts)
-        graph_result = _run_graph(request, graph_script, python_executable)
+        graph_result = _run_graph(request, graph_module, python_executable)
         result = graph_result["result"]
         _enrich_result_metrics(result)
         result["breakingCommit"] = commit
@@ -424,12 +429,12 @@ def main() -> int:
     benchmark_path = _path_setting("BENCHMARK_PATH", "benchmark")
     projects_path = _path_setting("PROJECTS_PATH", "projects")
     output_base = _path_setting("OUTPUT_PATH", "output")
-    model_name = os.getenv("LLM", "gtp4o-mini")
+    model_name = os.getenv("LLM", "gpt-4o-mini")
     safe_model_name = model_name.replace("/", "-")
     output_path = output_base / safe_model_name
     results_path = output_path / f"result_repair_{safe_model_name}.json"
     java_exclusions_path = _path_setting(
-        "JAVA_VERSION_INCOMPATIBILITY_FILE", "analysis/java_version_incompatibility.txt"
+        "JAVA_VERSION_INCOMPATIBILITY_FILE", "data/java_version_incompatibility.txt"
     )
     api_diff_value = os.getenv("APIDIFF_FILE", "")
     api_diff_path = _path_setting("APIDIFF_FILE", api_diff_value) if api_diff_value else None
@@ -443,9 +448,7 @@ def main() -> int:
     max_attempts = int(os.getenv("MAX_ATTEMPT", "3"))
     worker_count = max(1, int(os.getenv("BATCH_WORKERS", "4")))
     python_executable = os.getenv("PYTHON_EXECUTABLE", "python3")
-    graph_script = _path_setting("LANGGRAPH_SCRIPT", "core/src/main/python/update_graph.py")
-    if not graph_script.is_file():
-        raise FileNotFoundError(f"LangGraph script does not exist: {graph_script}")
+    graph_module = os.getenv("LANGGRAPH_MODULE", "update_workflow.graph")
 
     _reset_outputs(restart, specific_files, projects_path, output_path, results_path)
     projects_path.mkdir(parents=True, exist_ok=True)
@@ -492,7 +495,7 @@ def main() -> int:
                 output_path=output_path,
                 results_path=results_path,
                 max_attempts=max_attempts,
-                graph_script=graph_script,
+                graph_module=graph_module,
                 python_executable=python_executable,
                 results=results,
             ): update["breakingCommit"]

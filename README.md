@@ -1,52 +1,111 @@
-# LangGraph
+# Update Workflow
 
-The Python graph owns per-case classification, failure routing, attempt state, retry limits, Git operations, Docker builds, prompt generation, LLM calls, and patch application. A small Java helper is called only when an API-diff repair needs Spoon and japicmp.
+A LangGraph repair runner for breaking Maven dependency updates. Given a BUMP
+benchmark case whose build fails after a dependency bump, it classifies the
+failure, asks an LLM for a patch, applies it, and rebuilds in Docker until the
+build succeeds or the attempt limit is reached.
+
+The Python package owns the workflow: per-case classification, failure routing,
+attempt state, retry limits, Git operations, Docker builds, prompt generation,
+LLM calls and patch application. A single Java helper is invoked only when an
+API-diff repair needs Spoon and japicmp.
 
 ## Requirements
 
-- Java 21 and Maven (only needed to build the Spoon/japicmp helper)
-- Python 3 with pip
+- Python 3.11+
+- Java 21+ and Maven, to build the Spoon/japicmp helper
 - Git and Docker command-line tools, with Docker daemon access
 - An LLM API key for the selected provider
-- BUMP benchmark JSON records and any Docker images referenced by those records
+- BUMP benchmark JSON records and the Docker images they reference
 
 ## Setup
-
-From this directory:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+pip install -e .          # add ".[dev]" for the test dependencies
 cp .env.example .env
-mvn -pl core -am package
+mvn package               # produces target/SpoonJapicmpHelper.jar
 ```
 
-Edit `.env` with the benchmark path, model/provider, and API key. Start the Python batch runner:
+Edit `.env` with the benchmark path, model/provider and API key, then run:
 
 ```bash
-python core/src/main/python/update_batch.py
+update-workflow           # equivalently: python -m update_workflow.batch
 ```
 
-Set `SPECIFIC_FILE` to a breaking commit hash to process selected case(s). The default `benchmark/` directory is intentionally empty because the BUMP dataset is not part of this source project. Put its JSON case records there or point `BENCHMARK_PATH` at the dataset location.
+Baseline repair does not need Java at runtime; only the `*_API_DIFF` pipelines
+invoke the helper.
 
-`RESTART` controls whether existing project/output folders are cleared. `MAX_ATTEMPT` sets the graph retry limit, and `BATCH_WORKERS` sets batch parallelism (default `4`). Results are stored in the model-specific output directory as `result_repair_<model>.json`.
+## Layout
 
-The batch runner uses `core/src/main/python/update_graph.py` for each case. Override it with `LANGGRAPH_SCRIPT`; use `PYTHON_EXECUTABLE` to select the Python environment that has LangGraph and the provider packages installed. API-diff pipelines use `UPDATE_WORKFLOW_JAVA_CLASSPATH`, which defaults to the built `core/target/SpoonJapicmpHelper.jar`. Baseline repair does not need Java at runtime.
+```
+src/update_workflow/      the workflow package
+  graph.py                LangGraph state machine
+  actions.py              classifier, Git/Docker actions, prompts, patching
+  batch.py                batch runner over benchmark records
+  llm/client.py           provider dispatch and cost accounting
+  llm/providers/          one module per model provider
+java/src/main/java/       Spoon/japicmp helper (se.kth.SpoonJapicmpHelper)
+tests/                    pytest suite
+data/                     API-diff and Java-version case lists
+benchmark/                drop BUMP case records here
+```
+
+The helper is a separate process, not a library: the workflow writes a JSON
+request to its stdin and reads a single `UPDATE_WORKFLOW_SPOON_RESULT=` line
+back from its stdout. Everything the helper logs goes to stderr so it cannot
+corrupt that channel.
 
 ## Graph flow
 
-`classify` reads the case's Maven log, then `initialize` creates the patch output folder. Conditional edges route to Java-version, Werror, compilation, or currently unimplemented-category Python actions. Each action returns the next failure category; `record_attempt` stores the result and routes again until the build succeeds, a terminal failure occurs, or `MAX_ATTEMPT` is reached. The API-diff compilation path invokes the Java helper to analyze API changes and source constructs; it does not dispatch repairs to Java.
+`classify` reads the case's Maven log, then `initialize` creates the patch
+output folder. Conditional edges route to the Java-version, Werror, compilation
+or not-yet-implemented category actions. Each action returns the next failure
+category; `record_attempt` stores the result and routes again until the build
+succeeds, a terminal failure occurs, or `MAX_ATTEMPT` is reached. The API-diff
+compilation path invokes the Java helper to analyse API changes and source
+constructs; it does not dispatch repairs to Java.
 
-The LangGraph guide used for this implementation is [Thinking in the Graph API](https://docs.langchain.com/oss/python/langgraph/thinking-in-graph-api).
+The LangGraph guide used for this implementation is
+[Thinking in the Graph API](https://docs.langchain.com/oss/python/langgraph/thinking-in-graph-api).
 
-## Project layout
+## Configuration
 
-- `core/src/main/python/update_graph.py` — LangGraph state machine
-- `core/src/main/python/update_batch.py` — Python replacement for the former Java `Bump` batch runner
-- `core/src/main/python/update_actions.py` — Python classifier, Git/Docker actions, prompts, and patch handling
-- `core/src/main/java/se/kth/SpoonJapicmpHelper.java` — JSON bridge for Spoon/japicmp analysis
-- `llm/` — Python model provider clients
-- `analysis/` — API-diff and Java-version exclusion lists
+All settings come from `.env`; see `.env.example` for the full list.
 
-This project is self-contained with respect to source code and build modules. Benchmark case records, Docker images, Docker itself, and model credentials remain external inputs.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BENCHMARK_PATH` | `benchmark` | Directory of BUMP case JSON records |
+| `SPECIFIC_FILE` | *(empty)* | Comma-separated breaking commits to process |
+| `APIDIFF_FILE` | *(empty)* | Case list used when `SPECIFIC_FILE` is unset |
+| `PIPELINE` | `BASELINE` | Prompt pipeline; `*_API_DIFF` variants use the Java helper |
+| `MAX_ATTEMPT` | `3` | Repair attempts per case |
+| `BATCH_WORKERS` | `4` | Cases processed in parallel |
+| `COMMAND_TIMEOUT` | `3600` | Per-child-process ceiling, in seconds |
+| `RESTART` | `false` | Clears `projects/` and `output/`, including results |
+
+Results land in `output/<model>/result_repair_<model>.json`.
+
+Two selection details worth knowing: with `SPECIFIC_FILE` unset, only commits
+listed in `APIDIFF_FILE` are selected, so leaving both empty processes nothing.
+And the batch runner considers only records whose `failureCategory` is
+`COMPILATION_FAILURE`, so the Java-version and Werror branches are unreachable
+from a batch run even though the graph implements them.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+The suite covers the parts that run without Docker or an LLM: failure
+classification, Maven error-log parsing, graph routing, and cost accounting
+including concurrent writers. The repair actions themselves are not covered.
+
+## Benchmark data
+
+`benchmark/` is intentionally empty; the BUMP dataset is not part of this
+repository. Put its JSON case records there or point `BENCHMARK_PATH` at the
+dataset. `data/` holds the case lists used for selection.

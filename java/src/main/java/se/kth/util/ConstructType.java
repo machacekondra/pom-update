@@ -1,4 +1,4 @@
-package se.kth.Util;
+package se.kth.util;
 
 import spoon.reflect.code.CtFieldRead;
 import spoon.reflect.code.CtInvocation;
