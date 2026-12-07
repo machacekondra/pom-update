@@ -18,10 +18,37 @@
 
 
     <properties>
-        <maven.compiler.source>21</maven.compiler.source>
-        <maven.compiler.target>21</maven.compiler.target>
+        <!-- `release` rather than source/target: it also restricts the visible
+             JDK API to 21, so building on a newer JDK cannot silently link
+             against post-21 methods and fail at runtime on a real Java 21. -->
+        <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <lombok.version>1.18.48</lombok.version>
     </properties>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.13.0</version>
+                    <configuration>
+                        <!-- JDK 23 turned off implicit annotation processing, so
+                             Lombok has to be named explicitly or every generated
+                             accessor becomes a "cannot find symbol" error. -->
+                        <annotationProcessorPaths>
+                            <path>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                                <version>${lombok.version}</version>
+                            </path>
+                        </annotationProcessorPaths>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
 
     <licenses>
         <license>
@@ -71,7 +98,9 @@
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
-            <version>1.18.34</version>
+            <version>${lombok.version}</version>
+            <!-- Compile-time only; `provided` keeps it out of the shaded jars. -->
+            <scope>provided</scope>
         </dependency>
         <!--        Trace yaml files-->
         <dependency>

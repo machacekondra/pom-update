@@ -1,16 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
 
-    <!-- Definir nivel de logging global como INFO -->
-    <root level="INFO">
-        <appender-ref ref="STDOUT"/>
-    </root>
-
-    <!-- Console appender para mostrar logs en la consola -->
-    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+    <!-- Logging goes to stderr on purpose. stdout carries the
+         UPDATE_WORKFLOW_SPOON_RESULT= line that the Python caller parses, and
+         Spoon logs heavily at INFO, so a stdout appender would corrupt it. -->
+    <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+        <target>System.err</target>
         <encoder>
             <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
+
+    <!-- Must stay below the appender it references: Joran resolves
+         appender-ref in document order, so a root block placed above the
+         appender silently ends up with no appenders at all. -->
+    <root level="INFO">
+        <appender-ref ref="STDERR"/>
+    </root>
 
 </configuration>
