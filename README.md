@@ -28,10 +28,44 @@ cp .env.example .env
 mvn package               # produces target/SpoonJapicmpHelper.jar
 ```
 
-Edit `.env` with the benchmark path, model/provider and API key, then run:
+Edit `.env` with the model/provider and API key.
+
+### Fixing a project (CLI)
+
+Run it in a repository whose build broke after a dependency bump:
 
 ```bash
-update-workflow           # equivalently: python -m update_workflow.batch
+update-workflow fix
+```
+
+It works out which dependency moved (from the working tree, or the last
+commit), builds the project with your Maven, repairs the failure, shows you
+the diff, and applies it only if you say yes.
+
+```
+$ update-workflow fix
+detected: org.apache.commons:commons-lang3 3.12.0 -> 3.17.0
+building... COMPILATION_FAILURE
+repairing...
+
+--- src/main/java/demo/Client.java
++++ src/main/java/demo/Client.java
+@@ -2,5 +2,5 @@
+...
+1 file(s) changed; build passes
+
+Apply? [y/N]
+```
+
+The repair runs on a **copy** of your project, so nothing in your working
+tree or Git history changes until you approve. Useful flags: `--dry-run`,
+`--yes`, `--dependency GROUP:ARTIFACT --from X --to Y` to skip detection,
+`--max-attempts N`, `-v` for tracebacks.
+
+### Running the benchmark
+
+```bash
+update-workflow-benchmark     # python -m update_workflow.benchmark.batch
 ```
 
 Baseline repair does not need Java at runtime; only the `*_API_DIFF` pipelines
@@ -42,7 +76,9 @@ invoke the helper.
 ```
 src/update_workflow/      the workflow package
   graph.py                LangGraph state machine
-  batch.py                batch runner over benchmark records
+  cli/                    `update-workflow fix` for a local checkout
+  benchmark/batch.py      batch runner over benchmark records
+  builders.py             local Maven vs Docker build strategies
   config.py               environment and PIPELINE flags
   maven.py                log classification and error extraction
   docker.py  git.py       image/container and checkout operations

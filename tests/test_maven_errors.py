@@ -30,7 +30,7 @@ def test_parses_errors_grouped_by_file(tmp_path):
 
 def test_store_errors_round_trips_to_the_batch_reader(tmp_path):
     """_store_errors output is parsed back by batch._error_line."""
-    from update_workflow.batch import _read_stage_errors, _read_stage_files
+    from update_workflow.benchmark.batch import _read_stage_errors, _read_stage_files
 
     log = tmp_path / "maven.log"
     log.write_text(LOG, encoding="utf-8")

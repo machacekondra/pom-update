@@ -6,10 +6,10 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from ..docker import ensure_image, reproduce
+from ..builders import builder_for
 from ..git import commit_changes, new_branch
 from ..maven import classify_log
-from ._common import DOCKER_BUILD_RETRIES, prepare
+from ._common import prepare
 
 
 def _replace_werror_java_version(project: Path) -> None:
@@ -43,12 +43,11 @@ def repair_werror(state: dict[str, Any]) -> dict[str, Any]:
     previous = state.get("previousFailureCategory")
     if previous != "WERROR_FAILURE":
         new_branch(project, "repair_werror")
-    ensure_image(state["dockerImage"])
     log_content = log_path.read_text(encoding="utf-8", errors="replace")
     if "system modules path not set in conjunction with -source 11" in log_content:
         _replace_werror_java_version(project)
     new_log_path = log_path.parent / "output.log"
-    reproduce(state["dockerImage"], project, new_log_path, DOCKER_BUILD_RETRIES)
+    builder_for(state).build(project, new_log_path)
     commit_changes(project, "Werror incompatibility repair")
     return {
         "failureCategory": classify_log(new_log_path),

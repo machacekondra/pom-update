@@ -5,10 +5,6 @@ import os
 from enum import Enum
 from dotenv import load_dotenv
 
-from .providers.gemini import GoogleModels, extract_text
-from .providers.openai import OpenAiModel
-from .providers.anthropic import AnthropicModel
-from .providers.openrouter import OpenRouterModels
 
 
 class LLMType(Enum):
@@ -25,6 +21,8 @@ class LLMType(Enum):
 
 
 def init_gpt4(prompt, file_path):
+    from .providers.openai import OpenAiModel
+
     model_response = OpenAiModel(
         os.getenv("LLM"),
         prompt
@@ -33,6 +31,8 @@ def init_gpt4(prompt, file_path):
 
 
 def init_anthropic(prompt, file_path):
+    from .providers.anthropic import AnthropicModel
+
     model_response = AnthropicModel(
         os.getenv("LLM"),
         prompt
@@ -41,6 +41,8 @@ def init_anthropic(prompt, file_path):
 
 
 def init_gemini(prompt, file_path):
+    from .providers.gemini import GoogleModels, extract_text
+
     model_response = GoogleModels(os.getenv("LLM"), prompt)
     _result = model_response._generate_response()
     text = extract_text(_result)
@@ -54,6 +56,8 @@ def init_gemini(prompt, file_path):
 
 
 def init_openroute(prompt, file_path):
+    from .providers.openrouter import OpenRouterModels
+
     model_response = OpenRouterModels(os.getenv("LLM"), prompt)
     _result = model_response._generate_response()
     text = _result['choices'][0]['message']['content']

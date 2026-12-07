@@ -110,7 +110,11 @@ def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
         try:
             return repair(state)
         except Exception as error:  # noqa: BLE001 - deliberately broad
-            LOG.exception("Repair node %s failed", name)
+            # The message is recorded on the attempt either way, so the
+            # traceback is operator convenience, not data. Keep it off the
+            # console unless asked for.
+            LOG.warning("Repair node %s failed: %s", name, error)
+            LOG.debug("Repair node %s traceback", name, exc_info=True)
             return {
                 "failureCategory": "REPAIR_ERROR",
                 "lastError": f"{name}: {type(error).__name__}: {error}",

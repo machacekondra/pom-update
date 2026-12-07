@@ -13,6 +13,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -21,10 +22,10 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from .config import PipelineFlags, subprocess_env
+from ..config import PipelineFlags, subprocess_env
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
 LOG = logging.getLogger("update-workflow.batch")
 RESULT_LOCK = threading.Lock()
@@ -442,7 +443,7 @@ def main() -> int:
     pipeline_name = PipelineFlags.from_env().name
     max_attempts = int(os.getenv("MAX_ATTEMPT", "3"))
     worker_count = max(1, int(os.getenv("BATCH_WORKERS", "4")))
-    python_executable = os.getenv("PYTHON_EXECUTABLE", "python3")
+    python_executable = os.getenv("PYTHON_EXECUTABLE") or sys.executable
     graph_module = os.getenv("LANGGRAPH_MODULE", "update_workflow.graph")
 
     _reset_outputs(restart, specific_files, projects_path, output_path, results_path)

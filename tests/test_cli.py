@@ -1,0 +1,111 @@
+"""CLI behaviour that needs neither Docker nor an LLM."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from update_workflow.cli.detect import DependencyBump, detect_bump
+from update_workflow.cli.main import _changed_files, _missing_llm_config
+
+POM = """<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>demo</artifactId><version>1.0</version>
+  <dependencies><dependency>
+    <groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId>
+    <version>%s</version>
+  </dependency></dependencies>
+</project>
+"""
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    _git(tmp_path.parent, "init", "-q", str(tmp_path))
+    _git(tmp_path, "config", "user.email", "t@example.com")
+    _git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "pom.xml").write_text(POM % "3.12.0", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "before bump")
+    return tmp_path
+
+
+def test_detects_an_uncommitted_bump(repo):
+    (repo / "pom.xml").write_text(POM % "3.17.0", encoding="utf-8")
+    bump = detect_bump(repo, "HEAD")
+    assert bump == DependencyBump("org.apache.commons", "commons-lang3", "3.12.0", "3.17.0")
+
+
+def test_detects_a_committed_bump_against_the_previous_commit(repo):
+    """Dependabot and Renovate deliver the bump *as* a commit, so comparing
+    the working tree against HEAD finds nothing."""
+    (repo / "pom.xml").write_text(POM % "3.17.0", encoding="utf-8")
+    _git(repo, "commit", "-qam", "bump")
+
+    assert detect_bump(repo, "HEAD") is None
+    assert detect_bump(repo, "HEAD~1").new_version == "3.17.0"
+
+
+def test_no_change_means_no_bump(repo):
+    assert detect_bump(repo, "HEAD") is None
+
+
+def test_several_simultaneous_bumps_are_not_guessed(repo):
+    """With more than one moved version, which broke the build is ambiguous."""
+    pom = (repo / "pom.xml").read_text()
+    pom = pom.replace("</dependencies>", """<dependency>
+    <groupId>com.google.guava</groupId><artifactId>guava</artifactId>
+    <version>32.0.0-jre</version>
+  </dependency></dependencies>""")
+    (repo / "pom.xml").write_text(pom, encoding="utf-8")
+    _git(repo, "commit", "-qam", "add guava")
+
+    both = pom.replace("3.12.0", "3.17.0").replace("32.0.0-jre", "33.0.0-jre")
+    (repo / "pom.xml").write_text(both, encoding="utf-8")
+    assert detect_bump(repo, "HEAD") is None
+
+
+def test_changed_files_are_relative_and_skip_target(tmp_path):
+    project, sandbox = tmp_path / "p", tmp_path / "s"
+    for root in (project, sandbox):
+        (root / "src").mkdir(parents=True)
+        (root / "target").mkdir()
+    (project / "src" / "A.java").write_text("old", encoding="utf-8")
+    (sandbox / "src" / "A.java").write_text("new", encoding="utf-8")
+    (project / "src" / "B.java").write_text("same", encoding="utf-8")
+    (sandbox / "src" / "B.java").write_text("same", encoding="utf-8")
+    (project / "target" / "C.java").write_text("old", encoding="utf-8")
+    (sandbox / "target" / "C.java").write_text("new", encoding="utf-8")
+
+    assert _changed_files(project, sandbox) == [Path("src/A.java")]
+
+
+class TestPreflight:
+    """Fail before spending a Maven build on a missing setting."""
+
+    def test_unset_provider(self, monkeypatch):
+        for key in ("LLM_TYPE", "LLM", "API_KEY", "ANTHROPIC_API_KEY"):
+            monkeypatch.delenv(key, raising=False)
+        assert "No model configured" in _missing_llm_config()
+
+    def test_unknown_provider(self, monkeypatch):
+        monkeypatch.setenv("LLM_TYPE", "notaprovider")
+        assert "not recognised" in _missing_llm_config()
+
+    def test_missing_key_names_the_variable(self, monkeypatch):
+        monkeypatch.setenv("LLM_TYPE", "anthropic")
+        monkeypatch.setenv("LLM", "claude")
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        assert "ANTHROPIC_API_KEY" in _missing_llm_config()
+
+    def test_fully_configured_passes(self, monkeypatch):
+        monkeypatch.setenv("LLM_TYPE", "anthropic")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+        monkeypatch.setenv("LLM", "claude")
+        assert _missing_llm_config() is None

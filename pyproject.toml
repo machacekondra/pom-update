@@ -26,7 +26,8 @@ dependencies = [
 dev = ["pytest>=8.0"]
 
 [project.scripts]
-update-workflow = "update_workflow.batch:main"
+update-workflow = "update_workflow.cli.main:main"
+update-workflow-benchmark = "update_workflow.benchmark.batch:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

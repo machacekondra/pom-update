@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import PipelineFlags
-from ..docker import commit_project_to_image, ensure_image, reproduce
+from ..builders import builder_for
 from ..git import commit_changes, new_branch
 from ..llm.invoke import request_model
 from ..maven import classify_log, parse_maven_errors, source_file
@@ -15,7 +15,7 @@ from ..patches import store_errors
 from ..process import run
 from ..prompts import extract_class, make_fix_you_prompt, make_prompt
 from ..spoon import extract_spoon_japicmp
-from ._common import DOCKER_BUILD_RETRIES, prepare
+from ._common import prepare
 
 
 def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
@@ -28,7 +28,6 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     pipeline = state["pipeline"]
     project = Path(pipeline["clientFolder"])
     log_path = Path(state["logFilePath"])
-    docker_image = state["dockerImage"]
     patch_folder = Path(state["patchFolder"])
     category = state["failureCategory"]
     previous_category = state.get("previousFailureCategory")
@@ -37,7 +36,6 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     if previous_category != category:
         previous_category = category
         new_branch(project, f"repair_direct_compilation_failure_{prior_attempt}")
-    ensure_image(docker_image)
 
     flags = PipelineFlags.from_env()
     api_result = extract_spoon_japicmp(state) if flags.api_diff else None
@@ -92,19 +90,22 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
 
     commit_changes(project, f"Direct compilation failure repair attempt {prior_attempt}")
-    updated_image = commit_project_to_image(docker_image, project) or docker_image
     new_log_path = patch_folder / "output.log"
-    reproduce(updated_image, project, new_log_path, DOCKER_BUILD_RETRIES)
+    built = builder_for(state).build(project, new_log_path)
 
-    post_state = {**state, "dockerImage": updated_image, "logFilePath": str(new_log_path)}
+    post_state = {**state, "logFilePath": str(new_log_path)}
+    if built.docker_image:
+        post_state["dockerImage"] = built.docker_image
     if flags.api_diff:
         post_errors = extract_spoon_japicmp(post_state).get("files", {})
     else:
         post_errors = parse_maven_errors(new_log_path)
     store_errors(patch_folder, "postfix", post_errors)
-    return {
+    delta: dict[str, Any] = {
         "failureCategory": classify_log(new_log_path),
         "previousFailureCategory": category,
-        "dockerImage": updated_image,
         "logFilePath": str(new_log_path),
     }
+    if built.docker_image:
+        delta["dockerImage"] = built.docker_image
+    return delta

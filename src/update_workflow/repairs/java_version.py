@@ -6,10 +6,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..builders import DOCKER_BUILD_RETRIES
 from ..docker import create_java_version_image, reproduce
 from ..git import commit_changes, new_branch
 from ..maven import JAVA_CLASS_VERSIONS, JAVA_VERSION_RE, classify_log
-from ._common import DOCKER_BUILD_RETRIES, prepare
+from ._common import prepare
 
 
 def repair_java_version(state: dict[str, Any]) -> dict[str, Any]:
