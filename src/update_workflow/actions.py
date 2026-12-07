@@ -48,6 +48,17 @@ ERROR_PATH_RE = re.compile(r"/[^:/]+(/[^\[\]:]+)")
 JAVA_VERSION_RE = re.compile(r"class file has wrong version (\d+\.\d+), should be (\d+\.\d+)", re.I)
 
 
+# Retries for the *container* around a build, not repair attempts. These are
+# two different things; passing MAX_ATTEMPT here used to conflate them.
+DOCKER_BUILD_RETRIES = 2
+
+
+def _prepare(state: dict[str, Any]) -> None:
+    """Shared entry work for every repair node."""
+    _load_config()
+    _ensure_git_repository(Path(state["pipeline"]["clientFolder"]))
+
+
 def _load_config() -> None:
     load_dotenv(ROOT / ".env", override=False)
     os.environ.setdefault("UPDATE_WORKFLOW_JAVA_CLASSPATH", "target/SpoonJapicmpHelper.jar")
@@ -300,18 +311,18 @@ def _extract_spoon_japicmp(state: dict[str, Any]) -> dict[str, Any]:
             "API-diff repair needs UPDATE_WORKFLOW_JAVA_CLASSPATH for the Spoon/japicmp helper. "
             "Run through the Java launcher or set the helper classpath."
         )
-    pipeline = state["pipeline"]
     update = state["breakingUpdate"]
     dependency = update["updatedDependency"]
-    project = Path(pipeline["clientFolder"])
+    project = Path(state["pipeline"]["clientFolder"])
     parent = project.parent
+    log_file_path = state["logFilePath"]
     request = {
         "clientFolder": str(project),
-        "logFilePath": pipeline["logFilePath"],
+        "logFilePath": log_file_path,
         "oldJarPath": str(parent / f"{dependency['dependencyArtifactID']}-{dependency['previousVersion']}.jar"),
         "newJarPath": str(parent / f"{dependency['dependencyArtifactID']}-{dependency['newVersion']}.jar"),
         "pipeline": os.getenv("PIPELINE", "BASELINE_API_DIFF"),
-        "errors": _parse_maven_errors(Path(pipeline["logFilePath"])),
+        "errors": _parse_maven_errors(Path(log_file_path)),
     }
     process = _run(
         ["java", "-cp", classpath, "io.github.projectlightpath.SpoonJapicmpHelper"],
@@ -508,10 +519,17 @@ def _extract_class(response: str, pipeline_name: str) -> str | None:
     return matches[0].strip()
 
 
-def _repair_compilation(state: dict[str, Any]) -> tuple[str, str | None, str | None, str | None]:
-    pipeline = dict(state["pipeline"])
+def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
+    """Ask the model for a patch, apply it, and rebuild.
+
+    Returns a state delta. Omitting dockerImage/logFilePath leaves them
+    unchanged, which is what the early "nothing to do" exits want.
+    """
+    _prepare(state)
+    pipeline = state["pipeline"]
     project = Path(pipeline["clientFolder"])
-    log_path = Path(pipeline["logFilePath"])
+    log_path = Path(state["logFilePath"])
+    docker_image = state["dockerImage"]
     patch_folder = Path(state["patchFolder"])
     category = state["failureCategory"]
     previous_category = state.get("previousFailureCategory")
@@ -520,13 +538,13 @@ def _repair_compilation(state: dict[str, Any]) -> tuple[str, str | None, str | N
     if previous_category != category:
         previous_category = category
         _new_branch(project, f"repair_direct_compilation_failure_{prior_attempt}")
-    _ensure_image(pipeline["dockerImage"])
+    _ensure_image(docker_image)
 
     pipeline_name = os.getenv("PIPELINE", "BASELINE")
     api_result = _extract_spoon_japicmp(state) if "API_DIFF" in pipeline_name else None
     error_map = api_result.get("files", {}) if api_result else _parse_maven_errors(log_path)
     if not error_map:
-        return "NOT_REPAIRED", previous_category, None, str(log_path)
+        return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
     _store_errors(patch_folder, "prefix", error_map)
 
     changed = False
@@ -537,7 +555,7 @@ def _repair_compilation(state: dict[str, Any]) -> tuple[str, str | None, str | N
         if not source_path.is_file():
             raise FileNotFoundError(f"Could not find source file for Maven error {error_path}: {source_path}")
         if "API_DIFF" in pipeline_name and not any(error.get("apiChanges") for error in errors):
-            return "NOT_APIDIFF", previous_category, None, str(log_path)
+            return {"failureCategory": "NOT_APIDIFF", "previousFailureCategory": previous_category}
 
         original = source_path.read_text(encoding="utf-8", errors="replace")
         if pipeline_name == "FIX_YOU":
@@ -554,7 +572,7 @@ def _repair_compilation(state: dict[str, Any]) -> tuple[str, str | None, str | N
         response_path.write_text(response, encoding="utf-8")
         updated_content = _extract_class(response, pipeline_name)
         if updated_content is None:
-            return "ERROR_MODEL_RESPONSE", previous_category, None, str(log_path)
+            return {"failureCategory": "ERROR_MODEL_RESPONSE", "previousFailureCategory": previous_category}
         (response_path.parent / f"{file_stem}_response.txt").write_text(updated_content, encoding="utf-8")
 
         updated_path = patch_folder / "updated" / file_stem
@@ -572,34 +590,37 @@ def _repair_compilation(state: dict[str, Any]) -> tuple[str, str | None, str | N
             changed = True
 
     if not changed:
-        return "NOT_REPAIRED", previous_category, None, str(log_path)
+        return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
 
     _commit_changes(project, f"Direct compilation failure repair attempt {prior_attempt}")
-    updated_image = _commit_project_to_image(pipeline["dockerImage"], project)
-    pipeline["dockerImage"] = updated_image or pipeline["dockerImage"]
+    updated_image = _commit_project_to_image(docker_image, project) or docker_image
     new_log_path = patch_folder / "output.log"
-    _reproduce(pipeline["dockerImage"], project, new_log_path, int(state.get("maxAttempts", 1)))
-    pipeline["logFilePath"] = str(new_log_path)
+    _reproduce(updated_image, project, new_log_path, DOCKER_BUILD_RETRIES)
 
-    post_state = {**state, "pipeline": pipeline}
+    post_state = {**state, "dockerImage": updated_image, "logFilePath": str(new_log_path)}
     if "API_DIFF" in pipeline_name:
-        post_result = _extract_spoon_japicmp(post_state)
-        post_errors = post_result.get("files", {})
+        post_errors = _extract_spoon_japicmp(post_state).get("files", {})
     else:
         post_errors = _parse_maven_errors(new_log_path)
     _store_errors(patch_folder, "postfix", post_errors)
-    return classify_log(new_log_path), category, pipeline["dockerImage"], str(new_log_path)
+    return {
+        "failureCategory": classify_log(new_log_path),
+        "previousFailureCategory": category,
+        "dockerImage": updated_image,
+        "logFilePath": str(new_log_path),
+    }
 
 
-def _repair_java_version(state: dict[str, Any]) -> tuple[str, str | None, str | None, str | None]:
-    pipeline = dict(state["pipeline"])
-    project = Path(pipeline["clientFolder"])
-    log_path = Path(pipeline["logFilePath"])
+def repair_java_version(state: dict[str, Any]) -> dict[str, Any]:
+    """Rebuild the case on a JDK that matches the class-file version."""
+    _prepare(state)
+    project = Path(state["pipeline"]["clientFolder"])
+    log_path = Path(state["logFilePath"])
     previous = state.get("previousFailureCategory")
     _new_branch(project, "repair_java_version_incompatibility")
     match = JAVA_VERSION_RE.search(log_path.read_text(encoding="utf-8", errors="replace"))
     if not match:
-        return "UNKNOWN_FAILURE", previous, pipeline["dockerImage"], pipeline["logFilePath"]
+        return {"failureCategory": "UNKNOWN_FAILURE", "previousFailureCategory": previous}
     mapped_java = JAVA_CLASS_VERSIONS.get(match.group(1), "Unknown version")
     # Patch before building the image, so the workflow changes are part of the
     # snapshot that gets rebuilt and graded. Applying them afterwards measured
@@ -607,11 +628,14 @@ def _repair_java_version(state: dict[str, Any]) -> tuple[str, str | None, str | 
     _update_workflow_java_versions(project, 17)
     image = _create_java_version_image(project, mapped_java)
     new_log_path = project.parent / "output.log"
-    _reproduce(image, project, new_log_path, int(state.get("maxAttempts", 1)))
-    pipeline["dockerImage"] = image
-    pipeline["logFilePath"] = str(new_log_path)
+    _reproduce(image, project, new_log_path, DOCKER_BUILD_RETRIES)
     _commit_changes(project, "Java version incompatibility repair")
-    return classify_log(new_log_path), "JAVA_VERSION_FAILURE", pipeline["dockerImage"], pipeline["logFilePath"]
+    return {
+        "failureCategory": classify_log(new_log_path),
+        "previousFailureCategory": "JAVA_VERSION_FAILURE",
+        "dockerImage": image,
+        "logFilePath": str(new_log_path),
+    }
 
 
 def _update_workflow_java_versions(project: Path, new_version: int) -> None:
@@ -667,48 +691,24 @@ def _replace_werror_java_version(project: Path) -> None:
     tree.write(pom, encoding="utf-8", xml_declaration=True)
 
 
-def _repair_werror(state: dict[str, Any]) -> tuple[str, str | None, str | None, str | None]:
-    pipeline = dict(state["pipeline"])
-    project = Path(pipeline["clientFolder"])
-    log_path = Path(pipeline["logFilePath"])
+def repair_werror(state: dict[str, Any]) -> dict[str, Any]:
+    """Relax -Werror / -source settings in the POM, then rebuild."""
+    _prepare(state)
+    project = Path(state["pipeline"]["clientFolder"])
+    log_path = Path(state["logFilePath"])
     previous = state.get("previousFailureCategory")
     if previous != "WERROR_FAILURE":
         _new_branch(project, "repair_werror")
-    _ensure_image(pipeline["dockerImage"])
+    _ensure_image(state["dockerImage"])
     log_content = log_path.read_text(encoding="utf-8", errors="replace")
     if "system modules path not set in conjunction with -source 11" in log_content:
         _replace_werror_java_version(project)
     new_log_path = log_path.parent / "output.log"
-    _reproduce(pipeline["dockerImage"], project, new_log_path, int(state.get("maxAttempts", 1)))
+    _reproduce(state["dockerImage"], project, new_log_path, DOCKER_BUILD_RETRIES)
     _commit_changes(project, "Werror incompatibility repair")
-    pipeline["logFilePath"] = str(new_log_path)
-    return classify_log(new_log_path), "WERROR_FAILURE", pipeline["dockerImage"], pipeline["logFilePath"]
-
-
-def repair_attempt(state: dict[str, Any]) -> dict[str, Any]:
-    _load_config()
-    project = Path(state["pipeline"]["clientFolder"])
-    _ensure_git_repository(project)
-    category = state["failureCategory"]
-    if category == "JAVA_VERSION_FAILURE":
-        next_category, previous, image, log_path = _repair_java_version(state)
-        pipeline = dict(state["pipeline"], dockerImage=image, logFilePath=log_path)
-    elif category == "WERROR_FAILURE":
-        next_category, previous, image, log_path = _repair_werror(state)
-        pipeline = dict(state["pipeline"], dockerImage=image, logFilePath=log_path)
-    elif category == "COMPILATION_FAILURE":
-        next_category, previous, image, log_path = _repair_compilation(state)
-        pipeline = dict(state["pipeline"])
-        if image:
-            pipeline["dockerImage"] = image
-        if log_path:
-            pipeline["logFilePath"] = log_path
-    else:
-        next_category, previous = category, state.get("previousFailureCategory")
-        pipeline = dict(state["pipeline"])
     return {
-        "failureCategory": next_category,
-        "previousFailureCategory": previous,
-        "pipeline": pipeline,
+        "failureCategory": classify_log(new_log_path),
+        "previousFailureCategory": "WERROR_FAILURE",
+        "logFilePath": str(new_log_path),
     }
 

@@ -60,12 +60,31 @@ corrupt that channel.
 ## Graph flow
 
 `classify` reads the case's Maven log, then `initialize` creates the patch
-output folder. Conditional edges route to the Java-version, Werror, compilation
-or not-yet-implemented category actions. Each action returns the next failure
-category; `record_attempt` stores the result and routes again until the build
-succeeds, a terminal failure occurs, or `MAX_ATTEMPT` is reached. The API-diff
-compilation path invokes the Java helper to analyse API changes and source
-constructs; it does not dispatch repairs to Java.
+output folder. Conditional edges route to one of three repair nodes —
+Java-version, Werror or compilation — each backed by its own function. Each
+returns the next failure category; `record_attempt` stores the result and
+routes again until the build succeeds, a terminal category is reached, or
+`MAX_ATTEMPT` is exhausted. A repair may reclassify the case into a different
+category, so a compilation fix can hand off to the Java-version node.
+
+Categories the classifier recognises but nothing repairs yet (`TEST_FAILURE`,
+`ENFORCER_FAILURE`, the dependency ones) are recorded once and stop.
+
+If a repair node raises, the case ends with category `REPAIR_ERROR` and the
+message on that attempt, rather than taking down the whole run — attempts
+already completed are still reported.
+
+The API-diff compilation path invokes the Java helper to analyse API changes
+and source constructs; it does not dispatch repairs to Java.
+
+### Checkpointing
+
+Each case is checkpointed to `output/<model>/<commit>/checkpoint.sqlite`,
+keyed on the breaking commit. An attempt costs an LLM call plus a full Maven
+build, so a run that dies part way through resumes from the last completed
+node instead of starting over, and a case that already finished is returned
+from its checkpoint without re-running. Set `CHECKPOINT=false` to disable.
+Note that `RESTART=true` deletes the output tree, checkpoints included.
 
 The LangGraph guide used for this implementation is
 [Thinking in the Graph API](https://docs.langchain.com/oss/python/langgraph/thinking-in-graph-api).
