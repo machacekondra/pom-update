@@ -10,15 +10,16 @@ def extract_text(response) -> str:
 
 class GoogleModels:
     def __init__(self, model_name: str, prompt: str) -> None:
-        self.model_name = model_name
-        self.model = genai.GenerativeModel(self.model_name)
-        self.prompt = prompt
-
         load_dotenv()
 
-        self.temperature = float(os.getenv("LLM_TEMP", 0.0))
+        self.model_name = model_name
+        self.prompt = prompt
+        self.temperature = float(os.getenv("LLM_TEMP") or 0.0)
         self.api_key = os.getenv("GOOGLE_API_KEY")
+
+        # configure() has to run before the model is constructed, not after.
         genai.configure(api_key=self.api_key)
+        self.model = genai.GenerativeModel(self.model_name)
 
     def __get_config(self):
         return genai.types.GenerationConfig(
@@ -89,29 +90,20 @@ class GoogleModels:
                 and model_name
                 in __COST_PER_MILLION_TOKENS_OVER_128K
         ):
-            prompt_cost = (
-                __COST_PER_MILLION_TOKENS_OVER_128K[
-                    model_name
-                ]["prompt"]
-            )
-            completion_cost = (
-                __COST_PER_MILLION_TOKENS_OVER_128K[
-                    model_name
-                ]["completion"]
-            )
+            rates = __COST_PER_MILLION_TOKENS_OVER_128K[model_name]
         else:
-            prompt_cost = __COST_PER_MILLION_TOKENS[
-                model_name
-            ]["prompt"]
-            completion_cost = __COST_PER_MILLION_TOKENS[
-                model_name
-            ]["completion"]
+            # Token counts are always known; prices are only known for the
+            # models listed above. An unlisted model used to raise KeyError
+            # and kill the whole repair attempt, so report the tokens and
+            # leave cost at 0.0 rather than crashing or inventing a rate.
+            rates = __COST_PER_MILLION_TOKENS.get(model_name)
 
         # Calculate costs
-        usage["prompt_cost"] += prompt_cost * prompt_token_count / 1000000
-        usage["completion_cost"] += (
-                completion_cost * completion_token_count / 1000000
-        )
+        if rates is not None:
+            usage["prompt_cost"] += rates["prompt"] * prompt_token_count / 1000000
+            usage["completion_cost"] += (
+                    rates["completion"] * completion_token_count / 1000000
+            )
 
         usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
         usage["total_cost"] = usage["prompt_cost"] + usage["completion_cost"]

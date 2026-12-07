@@ -11,8 +11,10 @@ class AnthropicModel:
         self.prompt = prompt
 
         load_dotenv()
-        self.max_tokens = min(int(os.getenv("MAX_TOKEN")), 8192)
-        self.temperature = float(os.getenv("LLM_TEMP", 0.0))
+        # `or` rather than a getenv default: an unset *or empty* value both
+        # used to reach int() and raise a bare TypeError/ValueError.
+        self.max_tokens = min(int(os.getenv("MAX_TOKEN") or 4096), 8192)
+        self.temperature = float(os.getenv("LLM_TEMP") or 0.0)
 
         self.client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 
@@ -25,14 +27,13 @@ class AnthropicModel:
             messages=[{"role": "user", "content": self.prompt}],
             temperature=self.temperature,
         )
-        if completion:
-            result = completion.content[0].text
-        else:
-            result = completion
+        if not completion:
+            return result
 
-        return result
-
-    def _token_cost(dict_response: dict) -> Any:
-
-
-        return dict_response["cost"]
+        # Join the text blocks rather than assuming content[0] is one. With
+        # extended thinking the first block is a thinking block, and indexing
+        # it blindly raises AttributeError.
+        return "".join(
+            block.text for block in completion.content
+            if getattr(block, "type", None) == "text"
+        )

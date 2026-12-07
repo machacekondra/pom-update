@@ -1,4 +1,5 @@
 import argparse
+import fcntl
 import json
 import os
 from enum import Enum
@@ -74,53 +75,62 @@ def get_llm_response(prompt, _llm_type: LLMType):
     return _llm_type.get_model(prompt_from_file, file_prompt_path)
 
 
-def update_costs(self, model_name, new_cost_data):
-    if model_name not in self.cost_data:
-        self.cost_data[model_name] = {
-            'prompt_tokens': 0,
-            'completion_tokens': 0,
-            'total_tokens': 0,
-            'prompt_cost': 0.0,
-            'completion_cost': 0.0,
-            'total_cost': 0.0,
-            'results': []
-        }
+COST_FIELDS = (
+    'prompt_tokens', 'completion_tokens', 'total_tokens',
+    'prompt_cost', 'completion_cost', 'total_cost',
+)
 
-    model_costs = self.cost_data[model_name]
 
-    # Update the costs
-    model_costs['prompt_tokens'] += new_cost_data['prompt_tokens']
-    model_costs['completion_tokens'] += new_cost_data['completion_tokens']
-    model_costs['total_tokens'] += new_cost_data['total_tokens']
-    model_costs['prompt_cost'] += new_cost_data['prompt_cost']
-    model_costs['completion_cost'] += new_cost_data['completion_cost']
-    model_costs['total_cost'] += new_cost_data['total_cost']
+def _cost_file_path():
+    """Path of the per-model, per-pipeline cost file.
 
-    # Append the new cost data to the results array, including the file_path
-    # new_cost_data['file_path'] = os.path.basename(self.file_path)
-    model_costs['results'].append(new_cost_data)
+    Resolved on demand. Computing it in the class body made importing this
+    module raise AttributeError whenever LLM happened to be unset.
+    """
+    model = (os.getenv("LLM") or "unknown-model").replace("/", "_")
+    pipeline = os.getenv("PIPELINE") or "unknown-pipeline"
+    return f'costs_{model}_{pipeline}.json'
 
-    # Write the updated cost data back to the JSON file
-    with open(self.file_path, 'w') as cost_file:
-        json.dump(self.cost_data, cost_file, indent=4)
+
+def _empty_costs():
+    return {field: 0 if field.endswith('tokens') else 0.0 for field in COST_FIELDS} | {'results': []}
+
+
+def update_costs(resolver, model_name, new_cost_data):
+    """Merge one call's usage into the shared cost file.
+
+    A batch run starts BATCH_WORKERS copies of this script concurrently, all
+    writing the same file, so the whole read-modify-write happens under an
+    exclusive lock and re-reads inside it. Previously each process read,
+    mutated and rewrote independently, and concurrent updates were lost.
+    """
+    # 'a+' so the file is created if absent without truncating one that a
+    # concurrent worker is already writing.
+    with open(resolver.file_path, 'a+', encoding='utf-8') as cost_file:
+        fcntl.flock(cost_file.fileno(), fcntl.LOCK_EX)
+        try:
+            cost_file.seek(0)
+            content = cost_file.read().strip()
+            cost_data = json.loads(content) if content else {}
+
+            model_costs = cost_data.setdefault(model_name, _empty_costs())
+            for field in COST_FIELDS:
+                model_costs[field] += new_cost_data[field]
+            model_costs['results'].append(new_cost_data)
+
+            cost_file.seek(0)
+            cost_file.truncate()
+            json.dump(cost_data, cost_file, indent=4)
+        finally:
+            fcntl.flock(cost_file.fileno(), fcntl.LOCK_UN)
+
+    resolver.cost_data = cost_data
 
 
 class LLMResolver:
-    load_dotenv()
-    model = os.getenv("LLM").replace("/", "_")
-    prompt = os.getenv("PIPELINE")
-    _file_path = f'costs_{model}_{prompt}.json'
-
-    def __init__(self, file_path=f'costs_{model}_{prompt}.json'):
-        self.file_path = file_path
-
-        # Check if file exists, if not, create it with an empty JSON object
-        if not os.path.exists(self.file_path):
-            with open(self.file_path, 'w') as cost_file:
-                json.dump({}, cost_file)
-
-        with open(self.file_path, 'r') as cost_file:
-            self.cost_data = json.load(cost_file)
+    def __init__(self, file_path=None):
+        self.file_path = file_path or _cost_file_path()
+        self.cost_data = {}
 
     @staticmethod
     def get_model(for_type: LLMType, prompt, file_path):
@@ -136,10 +146,14 @@ class LLMResolver:
 
 if __name__ == "__main__":
     load_dotenv()
-    api_key = os.getenv("API_KEY")
-    organization = os.getenv("API_KEY_ORGANIZATION")
     llm_type_str = os.getenv("LLM_TYPE")
-    llm_type = LLMType(llm_type_str)
+    try:
+        llm_type = LLMType(llm_type_str)
+    except ValueError:
+        raise SystemExit(
+            f"LLM_TYPE must be one of {[str(member) for member in LLMType]}, "
+            f"got {llm_type_str!r}"
+        )
 
     parser = argparse.ArgumentParser(description="Get LLM response based on a prompt.")
     parser.add_argument("prompt", type=str, help="The prompt to send to the LLM.")

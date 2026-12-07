@@ -94,22 +94,16 @@ class OpenRouterModels:
         usage["prompt_tokens"] += prompt_token_count
         usage["completion_tokens"] += completion_token_count
 
-        # Calculate costs
-        prompt_cost = __COST_PER_MILLION_TOKENS[
-            model_name
-        ]["prompt"]
-        completion_cost = __COST_PER_MILLION_TOKENS[
-            model_name
-        ]["completion"]
-
-        usage["prompt_cost"] += prompt_cost * prompt_token_count / 1000000
-        usage["completion_cost"] += (
-                completion_cost * completion_token_count / 1000000
-        )
-
-        usage["completion_cost"] += (
-                completion_cost * completion_token_count / 1000000
-        )
+        # Token counts are always known; prices are only known for the models
+        # listed above. An unlisted model used to raise KeyError and kill the
+        # whole repair attempt, so report the tokens and leave cost at 0.0
+        # rather than crashing or inventing a rate.
+        rates = __COST_PER_MILLION_TOKENS.get(model_name)
+        if rates is not None:
+            usage["prompt_cost"] += rates["prompt"] * prompt_token_count / 1000000
+            usage["completion_cost"] += (
+                    rates["completion"] * completion_token_count / 1000000
+            )
 
         usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
         usage["total_cost"] = usage["prompt_cost"] + usage["completion_cost"]

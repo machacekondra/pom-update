@@ -12,11 +12,18 @@ class OpenAiModel:
 
         load_dotenv()
 
-        self.temperature = float(os.getenv("LLM_TEMP", 0.0))
-        openai.api_key = os.getenv("API_KEY")
-        openai.organization = os.getenv("API_KEY_ORGANIZATION")
+        self.temperature = float(os.getenv("LLM_TEMP") or 0.0)
+        # `or None` so an unset/empty value falls back to the SDK default
+        # instead of reaching int() and raising a bare TypeError.
+        self.max_tokens = int(os.getenv("MAX_TOKEN") or 4096)
+        self.timeout = float(os.getenv("TIMEOUT") or 600)
         self.reasoning_effort = "high"
-        self.client = openai.OpenAI(api_key=openai.api_key)
+        # Pass the organization to the client; setting it on the module only
+        # affects the legacy global API, which this class does not use.
+        self.client = openai.OpenAI(
+            api_key=os.getenv("API_KEY"),
+            organization=os.getenv("API_KEY_ORGANIZATION") or None,
+        )
 
     def _generate_response(self):
         response_text = ""
@@ -26,16 +33,16 @@ class OpenAiModel:
                 model=self.model_name,
                 messages=[{"role": "user", "content": self.prompt}],
                 reasoning_effort=self.reasoning_effort,
-                timeout=int(os.getenv("TIMEOUT")),
+                timeout=self.timeout,
             )
-            response_text = completion.choices[0].message.content
+            response_text = completion.choices[0].message.content or ""
         else:
             stream = self.client.chat.completions.create(
                 model=self.model_name,
                 messages=[{"role": "user", "content": self.prompt}],
                 temperature=self.temperature,
-                max_tokens=int(os.getenv("MAX_TOKEN")),
-                timeout=int(os.getenv("TIMEOUT")),
+                max_tokens=self.max_tokens,
+                timeout=self.timeout,
                 stream=True,  # Streaming activado
             )
 
