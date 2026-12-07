@@ -19,7 +19,7 @@ CASES = [
     ("ENFORCER_FAILURE",
      "Failed to execute goal org.apache.maven.plugins:maven-enforcer-plugin:3.0.0:enforce"),
     ("DEPENDENCY_RESOLUTION_FAILURE",
-     "[ERROR] Could not resolve dependencies for project se.kth:demo:jar:1.0"),
+     "[ERROR] Could not resolve dependencies for project io.github.projectlightpath:demo:jar:1.0"),
     ("DEPENDENCY_LOCK_FAILURE",
      "Failed to execute goal se.vandmo:dependency-lock-maven-plugin:1.0:check"),
     ("UNKNOWN_FAILURE", "[INFO] nothing of interest here"),
