@@ -78,9 +78,19 @@ def initialize_patch_folder(state: dict[str, Any]) -> str:
     return str(patch_path)
 
 
+def _command_timeout() -> int:
+    """Wall-clock ceiling for any child process, in seconds.
+
+    Without one, a wedged Maven build, Docker pull, or LLM call blocks its
+    batch worker indefinitely.
+    """
+    return int(os.getenv("COMMAND_TIMEOUT", "3600"))
+
+
 def _run(command: list[str], *, cwd: str | Path | None = None,
          check: bool = True, input_text: str | None = None,
-         env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+         env: dict[str, str] | None = None,
+         timeout: int | None = None) -> subprocess.CompletedProcess[str]:
     process = subprocess.run(
         command,
         cwd=cwd,
@@ -90,6 +100,7 @@ def _run(command: list[str], *, cwd: str | Path | None = None,
         stderr=subprocess.PIPE,
         env=env,
         check=False,
+        timeout=_command_timeout() if timeout is None else timeout,
     )
     if check and process.returncode != 0:
         raise RuntimeError(
@@ -153,7 +164,12 @@ def _commit_project_to_image(image: str, project: Path) -> str:
         raise RuntimeError(f"Could not create a container from image {image}")
     try:
         _docker(["start", container])
-        _docker(["cp", f"{project.resolve()}/.", f"{container}:/"])
+        # The build containers run with --workdir /<project name> and read the
+        # Maven log from /<project name>/mavenLog.log, so the patched sources
+        # have to land there too. Copying to "/" would leave the original,
+        # unpatched checkout in place and silently rebuild that instead.
+        project_name = project.resolve().name
+        _docker(["cp", f"{project.resolve()}/.", f"{container}:/{project_name}/"])
         return _docker(["commit", container]).stdout.strip()
     finally:
         _docker(["rm", "-f", container], check=False)
@@ -187,21 +203,31 @@ def _reproduce(image: str, project: Path, log_path: Path, max_attempts: int) -> 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     project_name = project.resolve().name
     command = "set -o pipefail && mvn test -Dcheckstyle.skip=true -Dpmd.skip=true -B | tee mavenLog.log"
-    for _ in range(max(1, max_attempts)):
-        container = _docker([
-            "create", "--workdir", f"/{project_name}", image,
-            "sh", "-c", command,
-        ]).stdout.strip()
-        if not container:
-            raise RuntimeError(f"Could not create a build container from image {image}")
+    attempts = max(1, max_attempts)
+    for attempt in range(1, attempts + 1):
+        # Retries exist to absorb transient Docker failures only. A build that
+        # ran and produced a log is done, whatever Maven's verdict was -- the
+        # caller classifies the log. Looping unconditionally would rebuild the
+        # same sources `attempts` times and keep only the last log.
         try:
-            _docker(["start", container])
-            _docker(["wait", container])
-            copied = _docker(["cp", f"{container}:/{project_name}/mavenLog.log", str(log_path)], check=False)
-            if copied.returncode != 0:
-                raise RuntimeError(f"Could not copy the Maven log from container {container}: {copied.stderr}")
-        finally:
-            _docker(["rm", "-f", container], check=False)
+            container = _docker([
+                "create", "--workdir", f"/{project_name}", image,
+                "sh", "-c", command,
+            ]).stdout.strip()
+            if not container:
+                raise RuntimeError(f"Could not create a build container from image {image}")
+            try:
+                _docker(["start", container])
+                _docker(["wait", container])
+                copied = _docker(["cp", f"{container}:/{project_name}/mavenLog.log", str(log_path)], check=False)
+                if copied.returncode != 0:
+                    raise RuntimeError(f"Could not copy the Maven log from container {container}: {copied.stderr}")
+            finally:
+                _docker(["rm", "-f", container], check=False)
+            return
+        except (RuntimeError, subprocess.TimeoutExpired):
+            if attempt == attempts:
+                raise
 
 
 def _parse_maven_errors(log_path: Path) -> dict[str, list[dict[str, Any]]]:
@@ -547,12 +573,15 @@ def _repair_java_version(state: dict[str, Any]) -> tuple[str, str | None, str | 
     if not match:
         return "UNKNOWN_FAILURE", previous, pipeline["dockerImage"], pipeline["logFilePath"]
     mapped_java = JAVA_CLASS_VERSIONS.get(match.group(1), "Unknown version")
+    # Patch before building the image, so the workflow changes are part of the
+    # snapshot that gets rebuilt and graded. Applying them afterwards measured
+    # the unpatched project and then recorded the patch as if it had been used.
+    _update_workflow_java_versions(project, 17)
     image = _create_java_version_image(project, mapped_java)
     new_log_path = project.parent / "output.log"
-    _reproduce(image.lower(), project, new_log_path, int(state.get("maxAttempts", 1)))
+    _reproduce(image, project, new_log_path, int(state.get("maxAttempts", 1)))
     pipeline["dockerImage"] = image
     pipeline["logFilePath"] = str(new_log_path)
-    _update_workflow_java_versions(project, 17)
     _commit_changes(project, "Java version incompatibility repair")
     return classify_log(new_log_path), "JAVA_VERSION_FAILURE", pipeline["dockerImage"], pipeline["logFilePath"]
 

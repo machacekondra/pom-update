@@ -58,6 +58,8 @@ def _command(command: list[str], *, check: bool = True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        # Without a ceiling a wedged case graph blocks its worker forever.
+        timeout=int(os.getenv("COMMAND_TIMEOUT", "3600")),
     )
     if check and process.returncode != 0:
         raise RuntimeError(
@@ -427,11 +429,13 @@ def main() -> int:
     output_path = output_base / safe_model_name
     results_path = output_path / f"result_repair_{safe_model_name}.json"
     java_exclusions_path = _path_setting(
-        "JAVA_VERSION_INCOMPATIBILITY_FILE", "java_incompatibility.txt"
+        "JAVA_VERSION_INCOMPATIBILITY_FILE", "analysis/java_version_incompatibility.txt"
     )
     api_diff_value = os.getenv("APIDIFF_FILE", "")
     api_diff_path = _path_setting("APIDIFF_FILE", api_diff_value) if api_diff_value else None
-    restart = _boolean_setting("RESTART", True)
+    # Default off: RESTART wipes the projects and output trees, including
+    # accumulated results. Opt in rather than lose a batch run by omission.
+    restart = _boolean_setting("RESTART", False)
     specific_files = [
         item.strip() for item in os.getenv("SPECIFIC_FILE", "").split(",") if item.strip()
     ]
