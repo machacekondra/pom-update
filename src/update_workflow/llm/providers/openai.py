@@ -28,26 +28,30 @@ class OpenAiModel:
     def _generate_response(self):
         response_text = ""
 
-        if self.model_name.startswith("o"):
-            completion = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[{"role": "user", "content": self.prompt}],
-                reasoning_effort=self.reasoning_effort,
-                timeout=self.timeout,
-            )
-            response_text = completion.choices[0].message.content or ""
-        else:
-            stream = self.client.chat.completions.create(
-                model=self.model_name,
-                messages=[{"role": "user", "content": self.prompt}],
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
-                timeout=self.timeout,
-                stream=True,  # Streaming activado
-            )
+        request = {
+            "model": self.model_name,
+            "messages": [{"role": "user", "content": self.prompt}],
+            # Newer OpenAI models reject `max_tokens`; the API directs callers
+            # to use `max_completion_tokens` instead.
+            "max_completion_tokens": self.max_tokens,
+            "timeout": self.timeout,
+        }
 
-            for chunk in stream:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    response_text += chunk.choices[0].delta.content
+        if self.model_name.startswith("o"):
+            request["reasoning_effort"] = self.reasoning_effort
+            completion = self.client.chat.completions.create(**request)
+            response_text = completion.choices[0].message.content or ""
+            return response_text
+
+        # GPT-5/GPT-6 chat models do not accept temperature. Older chat models
+        # still use the configured value.
+        if not self.model_name.startswith(("gpt-5", "gpt-6")):
+            request["temperature"] = self.temperature
+        request["stream"] = True
+        stream = self.client.chat.completions.create(**request)
+
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta.content:
+                response_text += chunk.choices[0].delta.content
 
         return response_text

@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..maven import maven_settings_args
 from ..process import run
 from .detect import DependencyBump
 
@@ -20,10 +21,11 @@ class JarPair:
     new: Path
 
 
-def _local_repository() -> Path:
+def _local_repository(settings: str | Path | None = None) -> Path:
     """Honour settings.xml rather than assuming ~/.m2/repository."""
     completed = run(
-        ["mvn", "-q", "help:evaluate", "-Dexpression=settings.localRepository",
+        ["mvn", *maven_settings_args(settings),
+         "-q", "help:evaluate", "-Dexpression=settings.localRepository",
          "-DforceStdout", "-B"],
         check=False,
     )
@@ -43,19 +45,20 @@ def _jar_path(repository: Path, bump: DependencyBump, version: str) -> Path:
     )
 
 
-def resolve_jars(bump: DependencyBump, destination: Path) -> JarPair | None:
+def resolve_jars(bump: DependencyBump, destination: Path,
+                 settings: str | Path | None = None) -> JarPair | None:
     """Return both jars, fetching anything missing. None if either is absent.
 
     A missing jar is not fatal: the caller falls back to a prompt without API
     diff information rather than failing the repair outright.
     """
-    repository = _local_repository()
+    repository = _local_repository(settings)
     resolved: dict[str, Path] = {}
     for version in (bump.previous_version, bump.new_version):
         jar = _jar_path(repository, bump, version)
         if not jar.is_file():
             run(
-                ["mvn", "-q", "-B", "dependency:get",
+                ["mvn", *maven_settings_args(settings), "-q", "-B", "dependency:get",
                  f"-Dartifact={bump.group_id}:{bump.artifact_id}:{version}:jar"],
                 check=False,
             )

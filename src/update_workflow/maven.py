@@ -1,4 +1,4 @@
-"""Reading Maven logs: failure classification and error extraction."""
+"""Talking to Maven: invocation flags, failure classification, error extraction."""
 
 from __future__ import annotations
 
@@ -31,6 +31,16 @@ FAILURE_PATTERNS = [
 ERROR_LINE_RE = re.compile(r"\[ERROR\] .*?:\[(\d+),\d+\]")
 ERROR_PATH_RE = re.compile(r"/[^:/]+(/[^\[\]:]+)")
 JAVA_VERSION_RE = re.compile(r"class file has wrong version (\d+\.\d+), should be (\d+\.\d+)", re.I)
+
+
+def maven_settings_args(settings: str | Path | None) -> list[str]:
+    """`--settings` flags for a custom settings.xml, or nothing.
+
+    Every local Maven call goes through this, so a mirror, proxy or private
+    repository configured once on the command line applies to the build, the
+    repository lookup and the jar downloads alike.
+    """
+    return ["--settings", str(settings)] if settings else []
 
 
 def classify_log(log_path: str | Path) -> str:

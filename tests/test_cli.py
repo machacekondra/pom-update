@@ -5,8 +5,13 @@ from pathlib import Path
 
 import pytest
 
+from update_workflow.builders import LocalBuilder, builder_for
 from update_workflow.cli.detect import DependencyBump, detect_bump
-from update_workflow.cli.main import _changed_files, _missing_llm_config
+from update_workflow.cli.main import (
+    _changed_files,
+    _missing_llm_config,
+    _settings_file,
+)
 
 POM = """<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
@@ -84,6 +89,50 @@ def test_changed_files_are_relative_and_skip_target(tmp_path):
     (sandbox / "target" / "C.java").write_text("new", encoding="utf-8")
 
     assert _changed_files(project, sandbox) == [Path("src/A.java")]
+
+
+class TestCustomSettings:
+    """`--settings` has to reach every Maven call, not just the first build."""
+
+    def test_absent_by_default(self, tmp_path, monkeypatch):
+        recorded = {}
+
+        def fake_run(command, **kwargs):
+            recorded["command"] = command
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        monkeypatch.setattr("update_workflow.builders.run", fake_run)
+        LocalBuilder().build(tmp_path, tmp_path / "maven.log")
+        assert "--settings" not in recorded["command"]
+
+    def test_passed_to_the_build(self, tmp_path, monkeypatch):
+        recorded = {}
+
+        def fake_run(command, **kwargs):
+            recorded["command"] = command
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        monkeypatch.setattr("update_workflow.builders.run", fake_run)
+        LocalBuilder(settings="/etc/corp.xml").build(tmp_path, tmp_path / "maven.log")
+        assert recorded["command"][:3] == ["mvn", "--settings", "/etc/corp.xml"]
+
+    def test_survives_into_the_repair_rebuild(self):
+        """The repair nodes rebuild through builder_for(state)."""
+        builder = builder_for({"buildMode": "local", "mavenSettings": "/etc/corp.xml"})
+        assert builder == LocalBuilder(maven="mvn", settings="/etc/corp.xml")
+
+    def test_relative_path_is_made_absolute(self, tmp_path, monkeypatch):
+        """Maven runs in the sandbox, not the directory the user typed in."""
+        (tmp_path / "corp.xml").write_text("<settings/>", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        assert _settings_file("corp.xml") == (tmp_path / "corp.xml").resolve()
+
+    def test_missing_file_is_reported_up_front(self, tmp_path):
+        with pytest.raises(SystemExit, match="no such file"):
+            _settings_file(str(tmp_path / "nope.xml"))
+
+    def test_unset_is_none(self):
+        assert _settings_file(None) is None
 
 
 class TestPreflight:

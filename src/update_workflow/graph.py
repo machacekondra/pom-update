@@ -72,6 +72,12 @@ class RepairState(TypedDict, total=False):
     breakingUpdate: dict[str, Any]
     isBump: bool
     maxAttempts: int
+    # How to rebuild. Keys absent from this schema are dropped by LangGraph,
+    # so the build mode has to be declared here or every rebuild falls back
+    # to Docker -- including the ones the local CLI starts.
+    buildMode: str
+    mavenExecutable: str
+    mavenSettings: str | None
     # Evolving case state. dockerImage and logFilePath move with each repair,
     # so they are real state rather than keys buried in the pipeline dict.
     dockerImage: str

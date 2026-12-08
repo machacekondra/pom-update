@@ -62,6 +62,15 @@ tree or Git history changes until you approve. Useful flags: `--dry-run`,
 `--yes`, `--dependency GROUP:ARTIFACT --from X --to Y` to skip detection,
 `--max-attempts N`, `-v` for tracebacks.
 
+Behind a mirror, proxy or private repository, point Maven at your own
+settings file with `-s/--settings` (or `MAVEN_SETTINGS` in the environment or
+`.env`). It is passed to every Maven call the run makes -- the build, the
+rebuild after each repair attempt, and the jar downloads for the API diff:
+
+```bash
+update-workflow fix --settings ~/.m2/corp-settings.xml
+```
+
 ### Running the benchmark
 
 ```bash

@@ -41,6 +41,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="skip detection and name the bumped dependency")
     fix.add_argument("--from", dest="from_version", help="previous version")
     fix.add_argument("--to", dest="to_version", help="new version")
+    fix.add_argument("-s", "--settings", metavar="FILE",
+                     help="Maven settings.xml to build with "
+                          "(default: $MAVEN_SETTINGS, else Maven's own)")
     fix.add_argument("--max-attempts", type=int,
                      default=int(os.getenv("MAX_ATTEMPT", "3")),
                      help="repair attempts before giving up (default: 3)")
@@ -93,6 +96,21 @@ def _explicit_bump(args: argparse.Namespace) -> DependencyBump | None:
     return DependencyBump(group, artifact, args.from_version, args.to_version)
 
 
+def _settings_file(value: str | None) -> Path | None:
+    """Absolute path to the settings.xml, or None.
+
+    Maven runs with the sandbox as its working directory, so a relative
+    `--settings` would be resolved against the wrong place; and a typo should
+    be reported here rather than as an unexplained build failure later.
+    """
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if not path.is_file():
+        raise SystemExit(f"--settings: no such file: {path}")
+    return path.resolve()
+
+
 def _diff(before: Path, after: Path) -> str:
     return run(["diff", "-u", str(before), str(after)], check=False).stdout
 
@@ -118,6 +136,9 @@ def _run_fix(args: argparse.Namespace) -> int:
     if missing:
         print(missing, file=sys.stderr)
         return 2
+
+    # After load_config(), so MAVEN_SETTINGS can live in .env like the rest.
+    settings = _settings_file(args.settings or os.getenv("MAVEN_SETTINGS"))
 
     bump = _explicit_bump(args)
     if bump is None:
@@ -153,7 +174,9 @@ def _run_fix(args: argparse.Namespace) -> int:
         print("building... ", end="", flush=True)
         from ..builders import LocalBuilder
 
-        LocalBuilder().build(sandbox, log_path)
+        LocalBuilder(settings=str(settings) if settings else None).build(
+            sandbox, log_path
+        )
         category = classify_log(log_path)
         if category == "BUILD_SUCCESS":
             print("ok -- nothing to repair")
@@ -161,7 +184,7 @@ def _run_fix(args: argparse.Namespace) -> int:
         print(category)
 
         flags = PipelineFlags.from_env()
-        jars = resolve_jars(bump, sandbox.parent) if flags.api_diff else None
+        jars = resolve_jars(bump, sandbox.parent, settings) if flags.api_diff else None
         if flags.api_diff and jars is None:
             print("could not resolve both jars; continuing without API diff")
 
@@ -183,6 +206,7 @@ def _run_fix(args: argparse.Namespace) -> int:
                 },
             },
             "buildMode": "local",
+            "mavenSettings": str(settings) if settings else None,
             "dockerImage": "",
             "logFilePath": str(log_path),
             "maxAttempts": args.max_attempts,

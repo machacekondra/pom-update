@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from .config import command_timeout
 from .docker import commit_project_to_image, ensure_image, reproduce
+from .maven import maven_settings_args
 from .process import run
 
 MAVEN_BUILD_ARGS = ["test", "-Dcheckstyle.skip=true", "-Dpmd.skip=true", "-B"]
@@ -59,11 +60,13 @@ class LocalBuilder:
     """
 
     maven: str = "mvn"
+    #: `mvn --settings` file, for a mirror, proxy or private repository.
+    settings: str | None = None
 
     def build(self, project: Path, log_path: Path) -> BuildResult:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         completed = run(
-            [self.maven, *MAVEN_BUILD_ARGS],
+            [self.maven, *maven_settings_args(self.settings), *MAVEN_BUILD_ARGS],
             cwd=project,
             check=False,
             timeout=command_timeout(),
@@ -81,5 +84,8 @@ def builder_for(state: dict[str, Any]) -> Builder:
     unaffected -- only the mode and the image name are.
     """
     if state.get("buildMode", "docker") == "local":
-        return LocalBuilder(maven=state.get("mavenExecutable", "mvn"))
+        return LocalBuilder(
+            maven=state.get("mavenExecutable", "mvn"),
+            settings=state.get("mavenSettings"),
+        )
     return DockerBuilder(image=state["dockerImage"])
