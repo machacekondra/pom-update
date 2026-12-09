@@ -28,6 +28,7 @@ dev = ["pytest>=8.0"]
 [project.scripts]
 update-workflow = "update_workflow.cli.main:main"
 update-workflow-benchmark = "update_workflow.benchmark.batch:main"
+update-workflow-report = "update_workflow.benchmark.report:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

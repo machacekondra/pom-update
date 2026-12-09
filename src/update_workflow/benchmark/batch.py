@@ -30,6 +30,18 @@ RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
 LOG = logging.getLogger("update-workflow.batch")
 RESULT_LOCK = threading.Lock()
 
+#: Categories that mean the run never got a verdict out of the model: the
+#: attempt died on infrastructure -- a rate limit, a timeout, a Docker
+#: hiccup -- rather than on the repair being beyond it.
+#:
+#: These must not land in the results file. A completed case is never
+#: re-run (see `select_cases`), so recording one would freeze
+#: a transient failure into the record as "the model could not fix this",
+#: and no amount of re-running would revisit it. They go to a separate
+#: incomplete file instead: visible to the operator, invisible to selection,
+#: and picked up again by the next run.
+INCONCLUSIVE_CATEGORIES = {"REPAIR_ERROR"}
+
 
 def _load_environment() -> None:
     load_dotenv(ROOT / ".env", override=False)
@@ -221,20 +233,22 @@ def _remove_path(path: Path) -> None:
 
 
 def _reset_outputs(restart: bool, specific_files: list[str], projects_path: Path,
-                   output_path: Path, results_path: Path) -> None:
+                   output_path: Path, *record_paths: Path) -> None:
     if not restart:
         return
     if specific_files:
-        results = _load_results(results_path)
-        changed = False
+        for record_path in record_paths:
+            records = _load_results(record_path)
+            changed = False
+            for commit in specific_files:
+                if commit in records:
+                    del records[commit]
+                    changed = True
+            if changed:
+                _save_results(record_path, records)
         for commit in specific_files:
-            if commit in results:
-                del results[commit]
-                changed = True
             _remove_path(projects_path / commit)
             _remove_path(output_path / commit)
-        if changed:
-            _save_results(results_path, results)
     else:
         _remove_path(projects_path)
         _remove_path(output_path)
@@ -394,9 +408,49 @@ def _case_request(update: dict[str, Any], projects_path: Path,
     return request, project
 
 
+def select_cases(updates: list[dict[str, Any]], *, completed: set[str],
+                 excluded: set[str], api_diff_commits: set[str],
+                 requested: set[str]) -> list[dict[str, Any]]:
+    """The records a run will actually process.
+
+    A record is selected when it has a commit nothing has seen yet, is not
+    manually excluded, has not already produced a result, and is asked for --
+    by `SPECIFIC_FILE` if that is set, otherwise by being listed in
+    `APIDIFF_FILE`.
+
+    Note the shape of that last rule: with **both** lists empty nothing is
+    selected and the run is a no-op. `completed` deliberately comes from the
+    results file alone, so cases parked in the incomplete file are offered
+    again.
+    """
+    selected: list[dict[str, Any]] = []
+    seen_commits: set[str] = set()
+    for update in updates:
+        commit = str(update.get("breakingCommit", ""))
+        if not commit or commit in seen_commits:
+            continue
+        if commit in excluded or commit in completed:
+            continue
+        if requested and commit not in requested:
+            continue
+        if not requested and commit not in api_diff_commits:
+            continue
+        selected.append(update)
+        seen_commits.add(commit)
+    return selected
+
+
+def _inconclusive_attempts(result: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        attempt for attempt in result.get("attempts", [])
+        if attempt.get("failureCategory") in INCONCLUSIVE_CATEGORIES
+    ]
+
+
 def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: Path,
-                  results_path: Path, max_attempts: int, graph_module: str,
-                  python_executable: str, results: dict[str, Any]) -> bool:
+                  results_path: Path, incomplete_path: Path, max_attempts: int,
+                  graph_module: str, python_executable: str,
+                  results: dict[str, Any], incomplete: dict[str, Any]) -> bool:
     commit = str(update["breakingCommit"])
     try:
         LOG.info("Processing breaking update %s", commit)
@@ -405,8 +459,28 @@ def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: P
         result = graph_result["result"]
         _enrich_result_metrics(result)
         result["breakingCommit"] = commit
+
+        errored = _inconclusive_attempts(result)
+        if errored:
+            LOG.warning(
+                "Case %s did not reach a verdict (%s); recording it as incomplete "
+                "so the next run retries it",
+                commit,
+                "; ".join(attempt.get("error", "unknown error") for attempt in errored),
+            )
+            with RESULT_LOCK:
+                incomplete[commit] = result
+                _save_results(incomplete_path, incomplete)
+            # The images stay: `projects/<commit>/` is already populated, so a
+            # retry skips preparation but still needs the image to rebuild in.
+            return False
+
         with RESULT_LOCK:
             results[commit] = result
+            # A case that failed on infrastructure before and has now produced
+            # a real verdict is no longer incomplete.
+            if incomplete.pop(commit, None) is not None:
+                _save_results(incomplete_path, incomplete)
             _save_results(results_path, results)
         _delete_image(_image_from_command(update.get("breakingUpdateReproductionCommand")))
         _delete_image(_image_from_command(update.get("preCommitReproductionCommand")))
@@ -428,6 +502,7 @@ def main() -> int:
     safe_model_name = model_name.replace("/", "-")
     output_path = output_base / safe_model_name
     results_path = output_path / f"result_repair_{safe_model_name}.json"
+    incomplete_path = output_path / f"incomplete_{safe_model_name}.json"
     java_exclusions_path = _path_setting(
         "JAVA_VERSION_INCOMPATIBILITY_FILE", "data/java_version_incompatibility.txt"
     )
@@ -446,10 +521,12 @@ def main() -> int:
     python_executable = os.getenv("PYTHON_EXECUTABLE") or sys.executable
     graph_module = os.getenv("LANGGRAPH_MODULE", "update_workflow.graph")
 
-    _reset_outputs(restart, specific_files, projects_path, output_path, results_path)
+    _reset_outputs(restart, specific_files, projects_path, output_path,
+                   results_path, incomplete_path)
     projects_path.mkdir(parents=True, exist_ok=True)
     output_path.mkdir(parents=True, exist_ok=True)
     results = _load_results(results_path)
+    incomplete = _load_results(incomplete_path)
     _save_results(results_path, results)
 
     updates = _load_benchmark(benchmark_path)
@@ -457,25 +534,27 @@ def main() -> int:
     api_diff_commits = _load_exclusion_list(api_diff_path) if api_diff_path else set()
     requested = set(specific_files)
 
-    selected: list[dict[str, Any]] = []
-    seen_commits: set[str] = set()
-    for update in updates:
-        commit = str(update.get("breakingCommit", ""))
-        if not commit or commit in seen_commits:
-            continue
-        if commit in java_exclusions or commit in results:
-            continue
-        if requested and commit not in requested:
-            continue
-        if not requested and commit not in api_diff_commits:
-            continue
-        selected.append(update)
-        seen_commits.add(commit)
+    selected = select_cases(
+        updates,
+        completed=set(results),
+        excluded=java_exclusions,
+        api_diff_commits=api_diff_commits,
+        requested=requested,
+    )
 
     LOG.info(
         "Starting LangGraph batch: pipeline=%s model=%s cases=%d workers=%d",
         pipeline_name, model_name, len(selected), worker_count,
     )
+    # Printed because the model name picks the output tree. A typo in LLM is
+    # not an error -- it just quietly starts a second, empty results file
+    # somewhere alongside the one you meant to add to.
+    LOG.info("Writing results to %s", results_path)
+    if incomplete:
+        LOG.info(
+            "%d case(s) previously ended without a verdict and will be retried: %s",
+            len(incomplete), incomplete_path,
+        )
     if not selected:
         LOG.info("No eligible benchmark cases found")
         _save_results(results_path, results)
@@ -490,10 +569,12 @@ def main() -> int:
                 projects_path=projects_path,
                 output_path=output_path,
                 results_path=results_path,
+                incomplete_path=incomplete_path,
                 max_attempts=max_attempts,
                 graph_module=graph_module,
                 python_executable=python_executable,
                 results=results,
+                incomplete=incomplete,
             ): update["breakingCommit"]
             for update in selected
         }
@@ -502,6 +583,12 @@ def main() -> int:
                 completed += 1
 
     LOG.info("Finished batch: %d/%d cases completed", completed, len(selected))
+    if incomplete:
+        LOG.warning(
+            "%d case(s) ended without a verdict and were not recorded as results. "
+            "Re-run to retry them; see %s",
+            len(incomplete), incomplete_path,
+        )
     return 0 if completed == len(selected) else 1
 
 

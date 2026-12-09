@@ -34,13 +34,15 @@ them.
 
 ## Case selection
 
-A record is run only if **all** of these hold:
+`select_cases` decides. A record is run only if **all** of these hold:
 
 1. It has a non-empty `breakingCommit` not already seen in this pass.
 2. The commit is not listed in `JAVA_VERSION_INCOMPATIBILITY_FILE`
    (default `data/java_version_incompatibility.txt`) — a manual exclusion list.
-3. The commit is not already a key in the results file (completed cases are
-   never re-run; use `RESTART` to clear them).
+3. The commit is not already a key in the **results** file (completed cases
+   are never re-run; use `RESTART` to clear them). Cases parked in the
+   incomplete file are deliberately *not* excluded — see
+   [inconclusive cases](#inconclusive-cases).
 4. If `SPECIFIC_FILE` is set, the commit is in that comma-separated list.
 5. If `SPECIFIC_FILE` is **not** set, the commit is listed in `APIDIFF_FILE`
    (default `data/api_diff.txt`).
@@ -111,6 +113,54 @@ Writes are serialised on a module-level lock and go through a temp file in the
 same directory plus `os.fsync` and `os.replace`, so a crash mid-write cannot
 leave a truncated results file.
 
+The model name picks the output tree and nothing validates it, so a typo in
+`LLM` quietly starts a second, empty results file instead of adding to the one
+you meant. The resolved path is logged at startup for exactly that reason.
+
+### Inconclusive cases
+
+A case whose attempts include `REPAIR_ERROR` never got a verdict out of the
+model: it died on infrastructure — a rate limit, a timeout, a Docker hiccup —
+rather than on the repair being beyond it. Those are written to
+`output/<model>/incomplete_<model>.json` instead of the results file.
+
+This matters because selection rule 3 means a recorded case is never re-run.
+Writing a rate-limited case into the results file would freeze a transient
+failure into the record as "the model could not fix this", and no later run
+would revisit it. Keeping it out means:
+
+- the operator can see it (it is logged at startup and at the end of the run,
+  and the file lists the error on each attempt);
+- the next run picks the case up again;
+- when it finally produces a real verdict, the incomplete entry is dropped.
+
+One `REPAIR_ERROR` discards the whole case, even if earlier attempts completed
+honestly: the attempt budget was never fully spent, so the case has not been
+answered. Docker images are **not** deleted for an inconclusive case, since
+the retry still needs them to rebuild in.
+
+An honest `NOT_REPAIRED`, `ERROR_MODEL_RESPONSE` or exhausted attempt budget
+is a verdict and is recorded normally.
+
+## Reading the results
+
+```bash
+update-workflow-report                  # every model under output/
+update-workflow-report --json           # the same numbers, machine-readable
+update-workflow-report -o path/to/out   # a different output tree
+```
+
+`benchmark/report.py` discovers every `<model>/result_repair_<model>.json`
+under the output tree and prints, per model: case count, repaired and
+unrepaired with percentages, inconclusive count, the distribution of original
+and final failure categories, how many attempts each repair took, summed error
+deltas, and tokens and cost from the matching `costs_<model>_*.json` files.
+With more than one model it adds a side-by-side comparison, which is the point
+— the nine `PIPELINE` variants exist to be compared.
+
+A model nobody has priced prints `unpriced` rather than `$0.0000`, so a
+missing price table is not mistaken for a free run.
+
 ### Result metrics
 
 `_enrich_result_metrics` adds the following to each attempt, by comparing the
@@ -141,8 +191,8 @@ rather than being silently miscounted.
 
 `RESTART=true` (default off) clears state before the run:
 
-- With `SPECIFIC_FILE` set: removes just those commits from the results file,
-  `projects/<commit>/` and `output/<commit>/`.
+- With `SPECIFIC_FILE` set: removes just those commits from the results and
+  incomplete files, plus `projects/<commit>/` and `output/<commit>/`.
 - Without it: removes `projects/` and `output/` **entirely**, including
   accumulated results and every case checkpoint.
 

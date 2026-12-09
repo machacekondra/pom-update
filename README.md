@@ -79,10 +79,16 @@ update-workflow fix --settings ~/.m2/corp-settings.xml
 
 ```bash
 update-workflow-benchmark     # python -m update_workflow.benchmark.batch
+update-workflow-report        # summarise what the run produced
 ```
 
 Baseline repair does not need Java at runtime; only the `*_API_DIFF` pipelines
 invoke the helper.
+
+`update-workflow-report` reads every `output/<model>/result_repair_<model>.json`
+and prints repaired/unrepaired counts, failure-category breakdowns, attempts
+per fix, error deltas and cost — with a side-by-side comparison when more than
+one model has been run. `--json` for machine-readable output.
 
 ## Layout
 
@@ -159,7 +165,11 @@ All settings come from `.env`; see `.env.example` for the full list.
 | `COMMAND_TIMEOUT` | `3600` | Per-child-process ceiling, in seconds |
 | `RESTART` | `false` | Clears `projects/` and `output/`, including results |
 
-Results land in `output/<model>/result_repair_<model>.json`.
+Results land in `output/<model>/result_repair_<model>.json`. Cases that ended
+without a verdict — a rate limit, a timeout, anything that produced
+`REPAIR_ERROR` — are parked in `output/<model>/incomplete_<model>.json`
+instead, so a transient failure is not recorded as "the model could not fix
+this" and the next run retries the case.
 
 Two selection details worth knowing: with `SPECIFIC_FILE` unset, only commits
 listed in `APIDIFF_FILE` are selected, so leaving both empty processes nothing.
