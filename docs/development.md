@@ -23,6 +23,7 @@ Entry points (`pyproject.toml`):
 | --- | --- |
 | `update-workflow` | `update_workflow.cli.main:main` |
 | `update-workflow-benchmark` | `update_workflow.benchmark.batch:main` |
+| `update-workflow-report` | `update_workflow.benchmark.report:main` |
 
 ## Tests
 
@@ -31,23 +32,28 @@ pytest
 ```
 
 `pythonpath = ["src"]` is set in `pyproject.toml`, so the suite runs against a
-plain checkout too.
+plain checkout too. CI (`.github/workflows/tests.yml`) runs it on Python 3.11,
+3.12 and 3.13, and separately builds the Java helper on JDK 21 and checks the
+jar is runnable by main class.
 
-The suite covers the parts that run without Docker or an LLM:
+The suite covers the parts that run without Docker or a real LLM:
 
 | File | Covers |
 | --- | --- |
 | `test_classify.py` | Each failure pattern, pattern precedence (`JAVA_VERSION_FAILURE` beats `BUILD_SUCCESS`), undecodable log bytes |
-| `test_maven_errors.py` | Error grouping by file, the `store_errors` → batch-reader round trip, patch-folder numbering |
+| `test_maven_errors.py` | Error grouping by file, the `store_errors` → batch-reader round trip, same-named classes in different packages, artifact-name length |
 | `test_graph_routing.py` | The routing predicates in isolation: every repairable category has a node, unimplemented ones record once and do not spin, terminal categories and the attempt limit stop the loop, `maxAttempts=0` |
 | `test_graph_execution.py` | The compiled graph with stubbed repairs: a crash is recorded and earlier attempts survive, success stops immediately, exhaustion, checkpoint reuse |
+| `test_repairs.py` | `repair_compilation` with the model and the build stubbed and everything else real: patch applied and rebuilt, prompt contents, no code block, unchanged patch, empty log, artifacts written, same-named classes, the Git branch and the recoverable original |
+| `test_batch_results.py` | What reaches the results file: verdicts recorded, infrastructure failures parked as incomplete and retried, a late error discarding the case, and the `select_cases` rules |
+| `test_report.py` | Repaired/unrepaired counts, summed error metrics, incomplete reported separately, unpriced runs, multi-model discovery |
 | `test_pipeline_flags.py` | Flag parsing for each name, and that a typo raises rather than running as baseline |
 | `test_cli.py` | Bump detection (uncommitted, committed, none, several), changed-file collection |
-| `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, known and unknown model pricing |
+| `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, prefix matching for dated releases, the price override |
 
-**Not covered:** the repair actions themselves, Docker handling, the provider
-SDK calls, and the Java helper. Changes there need manual verification — the
-single-case script is the cheapest route:
+**Not covered:** the Java-version and Werror repairs, Docker handling, the
+provider SDK calls, and the Java helper's analysis. Changes there need manual
+verification — the single-case script is the cheapest route:
 
 ```bash
 ./scripts/run-bump-case.sh <40-char-commit>.json
@@ -121,10 +127,12 @@ src/update_workflow/
   spoon.py                bridge to the Java helper
   repairs/                one module per repairable category
   llm/client.py           provider dispatch and cost accounting
+  llm/pricing.py          one price table for every provider
   llm/invoke.py           runs the client as a child process
   llm/providers/          one module per model provider
   cli/                    `update-workflow fix`
   benchmark/batch.py      batch runner over BUMP records
+  benchmark/report.py     `update-workflow-report` over the output tree
 java/src/main/java/       Spoon/japicmp helper
 tests/                    pytest suite
 data/                     API-diff and Java-version case lists
