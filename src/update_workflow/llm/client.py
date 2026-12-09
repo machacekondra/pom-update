@@ -130,6 +130,16 @@ def update_costs(resolver, model_name, new_cost_data):
             cost_file.seek(0)
             cost_file.truncate()
             json.dump(cost_data, cost_file, indent=4)
+            # Flush *inside* the lock. json.dump only fills Python's buffer,
+            # and the buffer would otherwise be written when the `with` block
+            # closes the file -- by which point the lock is long gone. The
+            # next worker would read the not-yet-written file, rewrite it, and
+            # then this process's flush would land on top. Because the file is
+            # opened for append, that late write goes to the *end*, leaving two
+            # concatenated JSON objects and a "Extra data" decode error for
+            # whoever reads next.
+            cost_file.flush()
+            os.fsync(cost_file.fileno())
         finally:
             fcntl.flock(cost_file.fileno(), fcntl.LOCK_UN)
 

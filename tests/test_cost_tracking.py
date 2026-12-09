@@ -1,10 +1,12 @@
 """Cost accounting: concurrency safety and price-table lookups."""
 
+import fcntl
 import json
 import subprocess
 import sys
 
-from update_workflow.llm.client import LLMResolver
+from update_workflow.llm import client
+from update_workflow.llm.client import COST_FIELDS, LLMResolver, update_costs
 from update_workflow.llm.pricing import rates_for, usage_for
 from update_workflow.llm.providers.openrouter import OpenRouterModels
 
@@ -33,6 +35,37 @@ def test_concurrent_writers_do_not_lose_updates(tmp_path):
     recorded = json.loads(costs.read_text(encoding="utf-8"))["m"]
     assert recorded["total_tokens"] == workers
     assert len(recorded["results"]) == workers
+
+
+def test_the_write_lands_before_the_lock_is_released(tmp_path, monkeypatch):
+    """Holding the lock is worthless if the write happens after you drop it.
+
+    json.dump only fills Python's buffer. That buffer used to reach the disk
+    when the `with` block closed the file, which is *after* the unlock -- so
+    the next worker read a file this process had not written yet, rewrote it,
+    and then this process's flush landed on top. The file is opened for
+    append, so the late write went to the end and left two concatenated JSON
+    objects behind, which the worker after that could not decode.
+
+    The concurrency test above only catches this when the race happens to
+    fire; it passed locally for a long time and failed on CI. This asserts
+    the invariant directly.
+    """
+    costs = tmp_path / "costs.json"
+    sizes = []
+    real_flock = fcntl.flock
+
+    def spy(descriptor, operation):
+        if operation == fcntl.LOCK_UN:
+            sizes.append(costs.stat().st_size)
+        return real_flock(descriptor, operation)
+
+    monkeypatch.setattr(client.fcntl, "flock", spy)
+    update_costs(LLMResolver(file_path=str(costs)), "m", {f: 1 for f in COST_FIELDS})
+
+    assert sizes, "the lock was never released"
+    assert sizes[0] > 0, "nothing was on disk when the lock was released"
+    assert sizes[0] == costs.stat().st_size, "bytes were written after the unlock"
 
 
 def test_cost_file_name_survives_missing_env(monkeypatch):
