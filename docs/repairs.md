@@ -1,0 +1,136 @@
+# Repair strategies
+
+`src/update_workflow/repairs/` — one module per repairable category. Each
+exposes a single function that takes the graph state and returns a state delta.
+The graph wires exactly one node per function, so the compiled graph shows
+precisely these paths.
+
+Every repair starts with `_common.prepare(state)`, which loads configuration
+and runs `git.ensure_repository` on the checkout: `git init` if needed, an
+initial commit if there is no HEAD, then checkout (or create) the
+`original_status` branch. Repairs commit their work on top of that, so the
+pre-repair state is always recoverable from Git.
+
+Returning a *delta* matters: omitting `dockerImage` or `logFilePath` leaves them
+unchanged, which is what the early "nothing to do" exits want.
+
+---
+
+## Compilation failure
+
+`repairs/compilation.py` — the main path, and the only one the benchmark
+exercises.
+
+### Steps
+
+1. **Branch.** If the category changed since the last attempt, create
+   `repair_direct_compilation_failure_<attemptNumber-1>`. Staying on the same
+   branch across consecutive compilation attempts keeps one branch per repair
+   *episode* rather than per attempt.
+2. **Collect errors.** With `api_diff` off: `maven.parse_maven_errors(log)`,
+   which walks the log for `[ERROR] <path>:[line,col]` lines plus their
+   indented continuation lines, grouped by file. With `api_diff` on: the same
+   map, enriched by the [Java helper](java-helper.md) with `constructType` and
+   `apiChanges` per error.
+   No errors → `NOT_REPAIRED`.
+3. **Snapshot.** `patches.store_errors(patch_folder, "prefix", errors)` writes
+   `files/prefix_Files.txt` and `errors/prefix/<file>.txt`. The batch runner
+   diffs these against the postfix snapshot to score the attempt.
+4. **Per file:**
+   - Resolve the source via `maven.source_file`, which strips a container path
+     prefix and falls back to matching the last three path segments — Maven
+     logs from a container do not always use the local checkout's name.
+   - API-diff only: if no error on this file carries an `apiChanges` entry,
+     return `NOT_APIDIFF`. The case is out of scope for this pipeline.
+   - Build the prompt (`make_fix_you_prompt` for `FIX_YOU`, else `make_prompt`).
+   - Call the model through `llm/invoke.request_model` — a subprocess.
+   - `extract_class` the fenced Java block. None → `ERROR_MODEL_RESPONSE`.
+   - Write everything to the patch folder, `diff -w -t` original against
+     updated, and copy over the source only if the diff is non-empty.
+5. **Nothing changed** across all files → `NOT_REPAIRED`.
+6. **Commit** `Direct compilation failure repair attempt N`.
+7. **Rebuild** via `builders.builder_for(state)` into `<patch folder>/output.log`.
+8. **Snapshot again** as `postfix`, using the same source (helper or log parse)
+   as the prefix snapshot, so the two are comparable.
+9. **Return** the new category from `classify_log(new_log)`, the new log path,
+   and the new image if Docker produced one.
+
+### Patch folder layout
+
+```
+output/<model>/<commit>/patches/patch1/
+  prompts/<File.java>_prompt.txt
+  responses/<File.java>_model_response.txt     raw model reply
+  responses/<File.java>_response.txt           extracted class
+  original/<File.java>                          source before
+  updated/<File.java>                           source after
+  diffs/<File.java>_diff.txt
+  files/prefix_Files.txt   files/postfix_Files.txt
+  errors/prefix/<File.java>.txt    errors/postfix/<File.java>.txt
+  output.log                                    the rebuild log
+```
+
+Files are keyed by base name, so two same-named classes in different packages
+overwrite each other within one patch folder.
+
+---
+
+## Java version failure
+
+`repairs/java_version.py` — the dependency now ships class files newer than the
+JDK the build uses.
+
+1. Branch `repair_java_version_incompatibility`.
+2. Re-read the log for `class file has wrong version X, should be Y` and map
+   the class-file version through `maven.JAVA_CLASS_VERSIONS` (45.0 → Java 1.0
+   … 67.0 → Java 23). No match → `UNKNOWN_FAILURE`.
+3. **Patch CI workflow files first.** `_update_workflow_java_versions` rewrites
+   `java:`, `java_version:`, `java-version:` keys in every `*.yml`/`*.yaml`
+   under the project: matrix lists drop entries below 17, scalars are raised to
+   at least 17. This happens *before* the image is built so the change is part
+   of the snapshot that gets rebuilt and graded — applying it afterwards
+   measured the unpatched project and then recorded the patch as if it had been
+   used.
+4. Build a new image with `docker.create_java_version_image`: base is
+   `ghcr.io/chains-project/breaking-updates:base-image`, or its `-java-17`
+   variant when the mapped version is Java 17. The tag is
+   `<case-id>-<project-name>:<suffix>` — scoped to the *case*, not just the
+   project, because BUMP carries many breaking commits per upstream project and
+   a project-only tag let concurrent workers overwrite each other's images.
+5. Rebuild into `<project>/../output.log`, commit, return the new category plus
+   the new image and log path.
+
+This node always builds in Docker; it does not go through `builders.py`.
+A local CLI run that classified as `JAVA_VERSION_FAILURE` would therefore need
+Docker.
+
+---
+
+## Werror failure
+
+`repairs/werror.py` — the build fails only because warnings are promoted to
+errors.
+
+1. Branch `repair_werror`, unless the previous category was already
+   `WERROR_FAILURE`.
+2. If the log contains `system modules path not set in conjunction with
+   -source 11`, rewrite `pom.xml`: back it up to `pom_backup.xml`, then set
+   `maven.compiler.source`/`target` to `17` and
+   `maven.compiler.failOnWarning`/`failOnWarning` to `false` wherever those
+   elements appear.
+3. Rebuild through `builders.builder_for(state)` into `output.log` beside the
+   current log, commit, and return the new category.
+
+The POM is rewritten with `xml.etree.ElementTree`, which normalises formatting
+and drops comments — acceptable for a benchmark snapshot, worth knowing before
+pointing this node at a real repository.
+
+---
+
+## Reaching the unreachable branches
+
+The batch runner only loads records whose `failureCategory` is
+`COMPILATION_FAILURE`, so the Java-version and Werror nodes cannot be reached
+from a batch run even though the graph implements them. They are reachable from
+the CLI (which classifies whatever the local build produced) and from a direct
+`python -m update_workflow.graph` invocation.

@@ -10,6 +10,10 @@ attempt state, retry limits, Git operations, Docker builds, prompt generation,
 LLM calls and patch application. A single Java helper is invoked only when an
 API-diff repair needs Spoon and japicmp.
 
+Technical documentation lives in [`docs/`](docs/README.md): architecture, the
+workflow graph, repair strategies, prompting pipelines, the LLM layer, the Java
+helper, the benchmark runner, the CLI, configuration and development notes.
+
 ## Requirements
 
 - Python 3.11+
@@ -100,6 +104,7 @@ java/src/main/java/       Spoon/japicmp helper (io.github.projectlightpath.Spoon
 tests/                    pytest suite
 data/                     API-diff and Java-version case lists
 benchmark/                drop BUMP case records here
+docs/                     technical documentation
 ```
 
 The helper is a separate process, not a library: the workflow writes a JSON

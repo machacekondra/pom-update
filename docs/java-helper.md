@@ -1,0 +1,139 @@
+# Java helper (Spoon / japicmp)
+
+Spoon (source-code AST analysis) and japicmp (binary API diffing) are Java-only
+libraries. Nothing else in the workflow needs a JVM, so the Java side was
+reduced to one stateless analysis call behind a JSON protocol.
+
+The helper is a **separate process, not a library**. The workflow writes a JSON
+request to its stdin and reads a single prefixed line back from its stdout.
+Everything the helper logs goes to stderr so it cannot corrupt that channel.
+
+It is invoked only when the pipeline has `api_diff` set — see
+[pipelines](pipelines-and-prompts.md#api_diff). Baseline repair needs no Java at
+runtime.
+
+## Building
+
+```bash
+mvn package      # produces target/SpoonJapicmpHelper.jar
+```
+
+`pom.xml` (module `spoon-japicmp-helper`) uses `maven-assembly-plugin` to
+produce a fat jar with `io.github.projectlightpath.SpoonJapicmpHelper` as its
+main class, under the fixed name `SpoonJapicmpHelper.jar`. Requires Java 21+.
+Dependencies: `spoon-core`, `japicmp`, `slf4j-api`, `logback-classic`, `lombok`.
+
+The Python side locates it through `UPDATE_WORKFLOW_JAVA_CLASSPATH`, which
+`config.load_config()` defaults to `target/SpoonJapicmpHelper.jar`. If it is
+unset entirely, `spoon.extract_spoon_japicmp` raises with an explanatory
+message rather than letting `java -cp` fail obscurely.
+
+## Protocol
+
+**Invocation** (`spoon.py`):
+
+```
+java -cp $UPDATE_WORKFLOW_JAVA_CLASSPATH io.github.projectlightpath.SpoonJapicmpHelper
+```
+
+run with `cwd` = repository root, request JSON on stdin.
+
+**Request:**
+
+```json
+{
+  "clientFolder": "/…/projects/<commit>/<project>",
+  "logFilePath":  "/…/<commit>.log",
+  "oldJarPath":   "/…/projects/<commit>/<artifact>-<previousVersion>.jar",
+  "newJarPath":   "/…/projects/<commit>/<artifact>-<newVersion>.jar",
+  "pipeline":     "BASELINE_API_DIFF",
+  "errors":       { "<file path>": [ { …parse_maven_errors record… } ] }
+}
+```
+
+The jar paths are derived by convention: both jars must sit **beside** the
+project directory, named `<artifactId>-<version>.jar`. The batch runner copies
+them out of the reproduction images; the CLI stages them there from the local
+Maven repository (`cli/jars.py`).
+
+All four string fields are required and must be non-blank; `errors` must be an
+object. Anything else raises `IllegalArgumentException`.
+
+**Response** — one line on stdout:
+
+```
+UPDATE_WORKFLOW_SPOON_RESULT={"files": { "<file path>": [ … ] }}
+```
+
+Each error record in the response:
+
+| Field | Source |
+| --- | --- |
+| `clientLinePosition`, `clientFilePath`, `fileName`, `errorMessage`, `additionalInfo`, `errorLinePositionInFile` | Echoed from the request |
+| `lineInCode` | Always `""` in the current helper |
+| `constructType` | Spoon's verdict on the error site: `Method`, `Field`, `Constructor`, `Type reference`, `Variable reference`, `Field reference`, or `Construct` |
+| `apiChanges` | `[{ "action": "REMOVE"\|"ADD"\|…, "element": "…", "categoryTypes": ["METHOD_REMOVED", …] }]` |
+
+`categoryTypes` is empty for every `ADD`, which is why the prompt builder falls
+back to `constructType` rather than to a per-change value. The Python side
+treats this response shape as a drop-in replacement for
+`maven.parse_maven_errors` output.
+
+A non-zero exit, or stdout with no prefixed line, raises `RuntimeError` on the
+Python side with both streams attached.
+
+## How the analysis works
+
+`SpoonJapicmpHelper.extract`:
+
+1. Rebuild a `MavenErrorLog` from the request's `errors` map.
+2. `JApiCmpAnalyze(oldApi, newApi)` — japicmp diffs the two jars into
+   `JApiClass` entries, flattened to a set of `ApiChange`.
+3. `Client(clientFolder)` with the **old** jar on the classpath, wrapped in
+   `SpoonUtilities`.
+4. `SpoonConstructExtractor.extractCausingConstructs()` — for each file in the
+   error log, build a Spoon model of that file, locate the AST elements on each
+   error's line, and keep those referring to a class japicmp flagged as
+   changed. Files where nothing matches still appear, carrying the error with
+   no `apiChanges`.
+5. Serialise to the `files` map above.
+
+Step 4 is why the result can legitimately contain errors with an empty
+`apiChanges` list, and why `repair_compilation` returns `NOT_APIDIFF` when a
+whole file comes back that way: the failure is real but no API change explains
+it, so an API-diff prompt has nothing to add.
+
+## Source layout
+
+```
+java/src/main/java/io/github/projectlightpath/
+  SpoonJapicmpHelper.java         process entrypoint and JSON bridge
+  SpoonConstructExtractor.java    error line -> Spoon element -> API change
+  spoon/Client.java               Spoon launcher over the client project
+  spoon/SpoonUtilities.java       model building, element localisation, filtering
+  spoon/SpoonFullyQualifiedNameExtractor.java
+  spoon/DirectFailuresScan.java
+  spoon/ApiMetadata.java          a jar plus its name
+  japicmp_analyzer/JApiCmpAnalyze.java   japicmp driver
+  japicmp_analyzer/ApiChange.java        one change, with japicmp categories
+  japicmp_analyzer/ApiChangeType.java    ADD / REMOVE / …
+  failure_detection/DetectedFileWithErrors.java
+  models/MavenErrorLog.java  models/ErrorInfo.java
+  util/ConstructType.java         CtElement -> construct name; category -> construct name
+java/src/main/resources/logback.xml      routes helper logging to stderr
+```
+
+`util/ConstructType.getConstruct` duplicates the category-to-construct mapping
+that `prompts._api_change_type` performs on the Python side. The Python copy is
+the one the prompt actually uses; the Java copy is currently unused by the
+helper's output path.
+
+## Debugging it standalone
+
+```bash
+java -cp target/SpoonJapicmpHelper.jar \
+     io.github.projectlightpath.SpoonJapicmpHelper < request.json
+```
+
+Build `request.json` by hand or print the dict that `spoon.extract_spoon_japicmp`
+assembles. Logging appears on stderr; the result is the last stdout line.

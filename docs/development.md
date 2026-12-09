@@ -1,0 +1,133 @@
+# Development
+
+## Setup
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env            # then fill in LLM_TYPE, LLM and the API key
+mvn package                     # target/SpoonJapicmpHelper.jar
+```
+
+Requirements: Python 3.11+, Java 21+ and Maven (for the helper), Git and
+Docker CLIs with daemon access, an API key for the chosen provider.
+
+Only the API-diff pipelines need the helper jar at runtime, and only the batch
+runner and the Java-version repair need Docker. A baseline
+`update-workflow fix` needs neither.
+
+Entry points (`pyproject.toml`):
+
+| Command | Target |
+| --- | --- |
+| `update-workflow` | `update_workflow.cli.main:main` |
+| `update-workflow-benchmark` | `update_workflow.benchmark.batch:main` |
+
+## Tests
+
+```bash
+pytest
+```
+
+`pythonpath = ["src"]` is set in `pyproject.toml`, so the suite runs against a
+plain checkout too.
+
+The suite covers the parts that run without Docker or an LLM:
+
+| File | Covers |
+| --- | --- |
+| `test_classify.py` | Each failure pattern, pattern precedence (`JAVA_VERSION_FAILURE` beats `BUILD_SUCCESS`), undecodable log bytes |
+| `test_maven_errors.py` | Error grouping by file, the `store_errors` → batch-reader round trip, patch-folder numbering |
+| `test_graph_routing.py` | The routing predicates in isolation: every repairable category has a node, unimplemented ones record once and do not spin, terminal categories and the attempt limit stop the loop, `maxAttempts=0` |
+| `test_graph_execution.py` | The compiled graph with stubbed repairs: a crash is recorded and earlier attempts survive, success stops immediately, exhaustion, checkpoint reuse |
+| `test_pipeline_flags.py` | Flag parsing for each name, and that a typo raises rather than running as baseline |
+| `test_cli.py` | Bump detection (uncommitted, committed, none, several), changed-file collection |
+| `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, known and unknown model pricing |
+
+**Not covered:** the repair actions themselves, Docker handling, the provider
+SDK calls, and the Java helper. Changes there need manual verification — the
+single-case script is the cheapest route:
+
+```bash
+./scripts/run-bump-case.sh <40-char-commit>.json
+```
+
+## Extending
+
+### A new failure category
+
+1. Add the pattern to `maven.FAILURE_PATTERNS`, minding **order** — the first
+   match wins, so put a specific pattern above a general one.
+2. Decide its fate: `graph.REPAIRABLE_CATEGORIES` +
+   `graph.REPAIR_NODES` + a module under `repairs/`, or
+   `graph.UNIMPLEMENTED_CATEGORIES` (recorded once, then stop), or
+   `graph.TERMINAL_CATEGORIES`.
+3. Register the node in `build_graph` and add the edge to `record_attempt`.
+4. Add cases to `test_classify.py` and `test_graph_routing.py`.
+
+### A new repair
+
+Write `repairs/<name>.py` with one function taking the state and returning a
+delta. It should:
+
+- call `_common.prepare(state)` first;
+- create a branch via `git.new_branch` (guarding on `previousFailureCategory`
+  if consecutive attempts should share one branch);
+- build through `builders.builder_for(state)` rather than calling Docker or
+  Maven directly, so it works under both front ends;
+- return `failureCategory` from `classify_log` of the **new** log, plus
+  `logFilePath`, plus `dockerImage` if the build produced one;
+- omit keys it did not change — the delta is merged into the state.
+
+Export it from `repairs/__init__.py`. The graph's `_guarded` wrapper handles
+exceptions, so a repair may raise rather than inventing an error category.
+
+### A new pipeline
+
+See [pipelines-and-prompts.md](pipelines-and-prompts.md#adding-a-pipeline).
+
+### A new provider
+
+See [llm-layer.md](llm-layer.md#adding-a-provider).
+
+## Conventions
+
+- **Shell out through `process.run`.** It is the single place the package calls
+  `subprocess.run`, and the only way `COMMAND_TIMEOUT` is applied
+  consistently. `benchmark/batch.py` is the exception: it has its own
+  `_command`, which reads `COMMAND_TIMEOUT` from the environment directly.
+- **Everything in the state must be JSON-serialisable.** It is checkpointed to
+  SQLite and shipped through a temp file to a subprocess. Derive objects from
+  the state (as `builder_for` does) instead of storing them.
+- **Declare state keys in `RepairState`.** LangGraph silently drops the rest.
+- **Keep stdout clean in child processes.** The graph, the LLM client and the
+  Java helper all have callers parsing their stdout. Log to stderr.
+- **Modules are small and single-purpose.** Classification lives in
+  `maven.py`, Git in `git.py`, Docker in `docker.py`; a repair composes them
+  rather than reimplementing them.
+
+## Layout
+
+```
+src/update_workflow/
+  graph.py                LangGraph state machine
+  config.py               env loading, PipelineFlags, subprocess env, timeout
+  process.py              the single subprocess wrapper
+  maven.py                classification, error parsing, source resolution
+  builders.py             Local vs Docker build strategies
+  docker.py  git.py       image/container and checkout operations
+  prompts.py  patches.py  prompt building, patch-folder bookkeeping
+  spoon.py                bridge to the Java helper
+  repairs/                one module per repairable category
+  llm/client.py           provider dispatch and cost accounting
+  llm/invoke.py           runs the client as a child process
+  llm/providers/          one module per model provider
+  cli/                    `update-workflow fix`
+  benchmark/batch.py      batch runner over BUMP records
+java/src/main/java/       Spoon/japicmp helper
+tests/                    pytest suite
+data/                     API-diff and Java-version case lists
+benchmark/                drop BUMP case records here
+scripts/run-bump-case.sh  fetch and run one upstream BUMP case
+```

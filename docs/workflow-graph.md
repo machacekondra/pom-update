@@ -1,0 +1,206 @@
+# Workflow graph
+
+`src/update_workflow/graph.py` — the LangGraph state machine that drives one
+repair case.
+
+## Shape
+
+```
+START
+  |
+classify                 (read the Maven log, pick a category)
+  |
+initialize               (create output/<commit>/patches/patchN)
+  |
+  +-- route_after_initialization
+        |-- BUILD_SUCCESS ........................ END
+        |-- maxAttempts < 1 ...................... END
+        |-- JAVA_VERSION_FAILURE ... repair_java_version --+
+        |-- WERROR_FAILURE ......... repair_werror --------+
+        |-- COMPILATION_FAILURE .... repair_compilation ---+
+        |-- anything else .......... record_initial_failure -> END
+                                                           |
+                                                     record_attempt
+                                                           |
+                                                +-- route_after_repair
+                                                      |-- terminal category ... END
+                                                      |-- attempts exhausted .. END
+                                                      |-- no repair node ...... END
+                                                      |-- repairable .......... back to its node
+```
+
+`build_graph(checkpointer=None)` compiles and returns this. Both front ends
+call it; only the batch path passes a checkpointer.
+
+## State schema
+
+`RepairState` is a `TypedDict(total=False)`. **LangGraph drops any key not
+declared here**, so adding a field to the state means adding it to the schema.
+
+### Static case configuration
+
+| Key | Type | Notes |
+| --- | --- | --- |
+| `pipeline` | `dict` | Per-case paths and dependency coordinates (see below) |
+| `breakingUpdate` | `dict` | The BUMP record, or a synthetic one for the CLI |
+| `isBump` | `bool` | Set by the batch runner; informational |
+| `maxAttempts` | `int` | Repair attempts before giving up |
+
+### Build mode
+
+| Key | Type | Notes |
+| --- | --- | --- |
+| `buildMode` | `str` | `"docker"` (default) or `"local"` |
+| `mavenExecutable` | `str` | Local builds only; defaults to `mvn` |
+| `mavenSettings` | `str \| None` | Path to a `settings.xml` |
+
+### Evolving state
+
+| Key | Type | Notes |
+| --- | --- | --- |
+| `dockerImage` | `str` | Moves with each repair — a rebuild commits a new image |
+| `logFilePath` | `str` | Moves with each repair — each rebuild writes a new log |
+| `patchFolder` | `str` | `.../patches/patchN` for this run |
+| `originalFailureCategory` | `str` | What `classify` saw; never changes |
+| `failureCategory` | `str` | Current category; repairs return a new one |
+| `previousFailureCategory` | `str \| None` | Drives branch creation in repairs |
+| `attemptNumber` | `int` | 1-based; incremented by `record_attempt` |
+| `attempts` | `list[dict]` | `Annotated[..., operator.add]` — nodes append |
+| `lastError` | `str` | Set by `_guarded` when a repair raises |
+
+`dockerImage` and `logFilePath` are real state rather than keys inside the
+`pipeline` dict precisely because they move; the `pipeline` dict does not.
+
+### The `pipeline` dict
+
+Built by the caller, not by the graph:
+
+| Key | Meaning |
+| --- | --- |
+| `clientFolder` | The project directory being repaired |
+| `outPutPatchFolder` | Root for patch folders and checkpoints |
+| `logFilePath` | Initial failure log (copied into state by `_initial_state`) |
+| `dockerImage` | Initial image (copied into state by `_initial_state`) |
+| `libraryName`, `baseVersion`, `newVersion` | Used in the FIX_YOU prompt |
+| `m2FolderPath`, `branch` | Batch runner only |
+
+## Nodes
+
+| Node | Returns |
+| --- | --- |
+| `classify` | `failureCategory`, `originalFailureCategory`, `attemptNumber=1` |
+| `initialize` | `patchFolder` from `patches.initialize_patch_folder` |
+| `repair_java_version` | See [repairs](repairs.md#java-version-failure) |
+| `repair_werror` | See [repairs](repairs.md#werror-failure) |
+| `repair_compilation` | See [repairs](repairs.md#compilation-failure) |
+| `record_attempt` | Appends one attempt; increments `attemptNumber` |
+| `record_initial_failure` | Appends a single failed attempt; goes straight to END |
+
+Each repair node is wrapped by `_guarded(name, fn)`, which catches any
+exception and returns `{"failureCategory": "REPAIR_ERROR", "lastError": ...}`.
+The message is recorded on the attempt; the traceback goes to `LOG.debug` only.
+
+An attempt record looks like:
+
+```json
+{
+  "index": 1,
+  "failureCategory": "BUILD_SUCCESS",
+  "outputFolder": "/…/output/gpt-4o-mini/<commit>/patches/patch1",
+  "successful": true,
+  "error": "repair_compilation: RuntimeError: …"
+}
+```
+
+`error` is present only when the repair raised. The batch runner adds file and
+error metrics to each attempt afterwards — see
+[benchmark runner](benchmark-runner.md#result-metrics).
+
+## Failure categories
+
+Produced by `maven.classify_log`, which scans the log for the **first** match in
+`FAILURE_PATTERNS` — order matters. `JAVA_VERSION_FAILURE` is checked before
+`BUILD_SUCCESS` deliberately: a log can contain both.
+
+### Repairable — have a node
+
+| Category | Detected by |
+| --- | --- |
+| `JAVA_VERSION_FAILURE` | `class file has wrong version X, should be Y` |
+| `WERROR_FAILURE` | `warnings found and -Werror specified` |
+| `COMPILATION_FAILURE` | `COMPILATION ERROR`, takari compile goal, `Exit code: COMPILATION_ERROR` |
+
+### Unimplemented — recorded once, then stop
+
+`TEST_FAILURE`, `DEPENDENCY_LOCK_FAILURE`, `DEPENDENCY_RESOLUTION_FAILURE`,
+`ENFORCER_FAILURE`.
+
+### Terminal — stop the loop immediately
+
+| Category | Meaning |
+| --- | --- |
+| `BUILD_SUCCESS` | The rebuild passed |
+| `NOT_REPAIRED` | No errors to work on, or the model's patch was identical to the original |
+| `NOT_APIDIFF` | API-diff pipeline, but no API change explains the errors |
+| `ERROR_MODEL_RESPONSE` | No fenced Java block in the model's reply |
+| `UNKNOWN_FAILURE` | No pattern matched the log |
+| `REPAIR_ERROR` | A repair node raised |
+
+## Routing rules
+
+`route_after_initialization`:
+1. `BUILD_SUCCESS` → END (nothing to repair).
+2. `maxAttempts < 1` → END.
+3. A repair node exists for the category → that node.
+4. Otherwise → `record_initial_failure` → END.
+
+`route_after_repair`:
+1. Category is terminal → END.
+2. `attemptNumber > maxAttempts` → END.
+3. A repair node exists → that node (possibly a *different* one than last
+   time; repairs may reclassify).
+4. Otherwise → END.
+
+Because `record_attempt` increments `attemptNumber` after appending, a
+`maxAttempts` of 3 yields at most three repair attempts.
+
+The recursion limit is set to `max(25, 2 * maxAttempts + 10)` — each attempt
+costs two node visits (repair + record), plus headroom for `classify` and
+`initialize`.
+
+## Checkpointing
+
+Batch runs only, controlled by `CHECKPOINT` (default on).
+
+Each case gets `output/<model>/<commit>/checkpoint.sqlite`, with the breaking
+commit as the LangGraph `thread_id`. `_run` then has three cases:
+
+- `snapshot.next` is set → the run died part way through; resume with
+  `invoke(None, config)`.
+- `snapshot.values` is set and `next` is empty → the case already finished;
+  return the stored state without re-running.
+- Neither → fresh run from `_initial_state(request)`.
+
+This matters because one attempt costs an LLM call plus a full Maven build in
+Docker. Note that `RESTART=true` deletes the output tree, checkpoints included.
+
+The local CLI passes no checkpointer: it runs one case against a temp sandbox
+that is deleted at the end, so there is nothing to resume into.
+
+## Running the graph standalone
+
+```bash
+python -m update_workflow.graph case-request.json
+```
+
+The argument is a JSON file holding `{pipeline, breakingUpdate, isBump,
+maxAttempts}`. The result is printed as a single
+`UPDATE_WORKFLOW_GRAPH_RESULT=<json>` line on stdout; all logging goes to
+stderr so it cannot corrupt that line. The response carries
+`result.originalFailureCategory`, `result.attempts`, and the pipeline dict with
+the final `dockerImage` and `logFilePath` merged in.
+
+## Reference
+
+The implementation follows
+[Thinking in the Graph API](https://docs.langchain.com/oss/python/langgraph/thinking-in-graph-api).
