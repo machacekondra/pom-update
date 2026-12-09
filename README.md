@@ -46,6 +46,13 @@ It works out which dependency moved (from the working tree, or the last
 commit), builds the project with your Maven, repairs the failure, shows you
 the diff, and applies it only if you say yes.
 
+Detection resolves versions the way Maven does, so it sees the shapes real
+projects use: `${property}` versions, dependencies managed by
+`<dependencyManagement>` with no `<version>` of their own, and every module of
+a multi-module build. When the versions live in a remote parent or an imported
+BOM, the move of that parent or BOM is reported instead — it is the thing that
+actually changed.
+
 ```
 $ update-workflow fix
 detected: org.apache.commons:commons-lang3 3.12.0 -> 3.17.0

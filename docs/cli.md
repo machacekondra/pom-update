@@ -68,14 +68,16 @@ touched only once they have approved the diff.
 
 ## Bump detection
 
-`cli/detect.py` compares the working-tree `pom.xml` against a Git ref. Both
-sides are parsed with ElementTree into `artifactId -> (groupId, version)` for
-every `<dependency>` carrying an explicit `<version>`; the result is the
-artifacts whose version differs.
+`cli/detect.py` compares the project in the working tree against the same
+project at a Git ref, and reports what moved. Both sides are resolved to
+`(groupId, artifactId) -> version` for every dependency, BOM and external
+parent the project pins; the result is whatever differs.
 
 **Exactly one** change returns a `DependencyBump`. Zero or several return
 `None`, and the caller asks for explicit coordinates rather than guessing which
-one broke the build.
+one broke the build. Several artifacts moving by the *same* amount is one
+property or one BOM being bumped, not several updates, so that is reported as
+a single bump with the siblings listed in `also`.
 
 With the default `--base HEAD`, two refs are tried in order: `HEAD` first, then
 `HEAD~1`. The working tree is checked first for the uncommitted case, but a
@@ -83,8 +85,49 @@ Dependabot or Renovate bump arrives *as* a commit — so comparing the working
 tree against `HEAD` finds nothing in the most common case of all, and `HEAD~1`
 catches it. An explicit `--base` disables the fallback.
 
-Dependencies whose version comes from a property or a parent BOM carry no
-`<version>` element and are invisible to detection; name them explicitly.
+### How a version is resolved
+
+Versions are rarely written literally, so reading `<version>` off the raw XML
+finds nothing for most real projects. `resolve_project` resolves what Maven
+would resolve, short of invoking Maven:
+
+| Source | Handled |
+| --- | --- |
+| Literal `<version>` | yes |
+| `${property}`, own or from a parent in the project | yes, recursively |
+| `<dependencyManagement>`, own or inherited in the project | yes |
+| `<modules>` — every module POM is read, not just the root | yes |
+| Built-ins (`${project.version}`, `${project.groupId}`, …) | yes |
+| Profile dependencies | yes, deliberately over-inclusive |
+| Versions living in a **remote** parent or imported BOM | reported as the parent/BOM move |
+
+Both sides of the comparison go through the same code: `WorkingTree` reads the
+current checkout, `GitRef` reads `git show <ref>:<path>`, behind one
+`PomSource` protocol.
+
+### The three kinds of bump
+
+`DependencyBump.kind` says what moved, and the CLI prints it:
+
+- `dependency` — a dependency's resolved version changed. Most specific, so it
+  is preferred when more than one kind changed.
+- `bom` — an imported BOM (`<scope>import</scope>`) moved. The versions it
+  manages live in a remote artifact this never fetches, so the BOM's own move
+  is the signal.
+- `parent` — a parent POM that is not part of this project moved
+  (`spring-boot-starter-parent` and friends). Same reasoning.
+
+A `bom` or `parent` bump has no jar whose API could have changed, so the
+API-diff pipelines skip jar resolution for them and fall back to a prompt
+without API-diff information. The version move still reaches the prompt.
+
+### Known gaps
+
+Profiles are read but not evaluated, so a dependency only present under an
+inactive profile still counts. Versions that stay unresolved after all of the
+above — a `${property}` defined only in a remote parent — are skipped rather
+than compared as literal `${...}` strings to themselves. Resolving those
+exactly would mean running `mvn help:effective-pom` against both revisions.
 
 ## API diff locally
 

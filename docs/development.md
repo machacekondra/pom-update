@@ -48,7 +48,8 @@ The suite covers the parts that run without Docker or a real LLM:
 | `test_batch_results.py` | What reaches the results file: verdicts recorded, infrastructure failures parked as incomplete and retried, a late error discarding the case, and the `select_cases` rules |
 | `test_report.py` | Repaired/unrepaired counts, summed error metrics, incomplete reported separately, unpriced runs, multi-model discovery |
 | `test_pipeline_flags.py` | Flag parsing for each name, and that a typo raises rather than running as baseline |
-| `test_cli.py` | Bump detection (uncommitted, committed, none, several), changed-file collection |
+| `test_cli.py` | Bump detection end to end (uncommitted, committed, none, several), changed-file collection |
+| `test_detect.py` | Version resolution: properties, dependencyManagement, imported BOMs, remote parents, multi-module, one property moving several artifacts, and what must *not* count (plugin dependencies, unused managed entries) |
 | `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, prefix matching for dated releases, the price override |
 
 **Not covered:** the Java-version and Werror repairs, Docker handling, the

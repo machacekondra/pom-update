@@ -184,9 +184,18 @@ def _run_fix(args: argparse.Namespace) -> int:
         print(category)
 
         flags = PipelineFlags.from_env()
-        jars = resolve_jars(bump, sandbox.parent, settings) if flags.api_diff else None
-        if flags.api_diff and jars is None:
-            print("could not resolve both jars; continuing without API diff")
+        jars = None
+        if flags.api_diff:
+            if bump.kind != "dependency":
+                # A parent or an imported BOM is packaging, not code: there is
+                # no jar whose API could have changed. It still names the
+                # version move for the prompt.
+                print(f"a {bump.kind} bump has no jar to diff; "
+                      "continuing without API diff")
+            else:
+                jars = resolve_jars(bump, sandbox.parent, settings)
+                if jars is None:
+                    print("could not resolve both jars; continuing without API diff")
 
         state: dict[str, Any] = {
             "pipeline": {
