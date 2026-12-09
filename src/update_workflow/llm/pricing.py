@@ -79,7 +79,7 @@ def rates_for(model_name: str | None, prompt_tokens: int = 0) -> dict[str, float
     """Rate card for a model, or None when nobody has priced it.
 
     The environment override wins. Otherwise the longest matching prefix in
-    `RATES` wins, so a dated model ID resolves to its family entry. Entries
+    `RATES` wins, so a dated model ID resolves to its family entry.
     Entries with `over_context` rates switch above that model's threshold.
     """
     override = _environment_rates()

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .config import ROOT, PipelineFlags
+from .config import PipelineFlags, working_directory
 from .maven import parse_maven_errors
 from .process import run
 
@@ -38,7 +38,7 @@ def extract_spoon_japicmp(state: dict[str, Any]) -> dict[str, Any]:
     }
     process = run(
         ["java", "-cp", classpath, "io.github.projectlightpath.SpoonJapicmpHelper"],
-        cwd=ROOT,
+        cwd=working_directory(),
         input_text=json.dumps(request),
         check=False,
     )

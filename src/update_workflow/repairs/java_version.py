@@ -16,6 +16,17 @@ from ._common import prepare
 def repair_java_version(state: dict[str, Any]) -> dict[str, Any]:
     """Rebuild the case on a JDK that matches the class-file version."""
     prepare(state)
+    # This repair's whole mechanism is "rebuild on a different JDK", which
+    # means building in a container. Under local build mode there is nothing
+    # it can do but silently pull a Docker image the user never asked for, so
+    # say what is wrong instead.
+    if state.get("buildMode", "docker") == "local":
+        raise RuntimeError(
+            "The build needs a newer JDK than the one it ran on. Repairing "
+            "that means rebuilding in a container, which the local build "
+            "mode cannot do. Build the project on a newer JDK yourself, or "
+            "run it through the evaluation harness."
+        )
     project = Path(state["pipeline"]["clientFolder"])
     log_path = Path(state["logFilePath"])
     previous = state.get("previousFailureCategory")

@@ -76,19 +76,57 @@ def test_several_simultaneous_bumps_are_not_guessed(repo):
     assert detect_bump(repo, "HEAD") is None
 
 
-def test_changed_files_are_relative_and_skip_target(tmp_path):
+def test_changed_files_are_relative_and_skip_build_output(tmp_path):
     project, sandbox = tmp_path / "p", tmp_path / "s"
     for root in (project, sandbox):
         (root / "src").mkdir(parents=True)
         (root / "target").mkdir()
+        (root / ".git").mkdir()
     (project / "src" / "A.java").write_text("old", encoding="utf-8")
     (sandbox / "src" / "A.java").write_text("new", encoding="utf-8")
     (project / "src" / "B.java").write_text("same", encoding="utf-8")
     (sandbox / "src" / "B.java").write_text("same", encoding="utf-8")
     (project / "target" / "C.java").write_text("old", encoding="utf-8")
     (sandbox / "target" / "C.java").write_text("new", encoding="utf-8")
+    (project / ".git" / "HEAD").write_text("old", encoding="utf-8")
+    (sandbox / ".git" / "HEAD").write_text("new", encoding="utf-8")
 
-    assert _changed_files(project, sandbox) == [Path("src/A.java")]
+    changes = _changed_files(project, sandbox)
+    assert changes.modified == [Path("src/A.java")]
+    assert changes.created == []
+
+
+def test_non_java_repairs_are_visible_to_the_cli(tmp_path):
+    """The Werror and Java-version repairs never touch a .java file.
+
+    Globbing `*.java` meant a repair that edited the POM or a workflow YAML
+    came back as "no repair found" even when it had fixed the build.
+    """
+    project, sandbox = tmp_path / "p", tmp_path / "s"
+    for root in (project, sandbox):
+        (root / ".github" / "workflows").mkdir(parents=True)
+    (project / "pom.xml").write_text("<project><a>1</a></project>", encoding="utf-8")
+    (sandbox / "pom.xml").write_text("<project><a>2</a></project>", encoding="utf-8")
+    (project / ".github" / "workflows" / "ci.yml").write_text("java: [8]", encoding="utf-8")
+    (sandbox / ".github" / "workflows" / "ci.yml").write_text("java: [17]", encoding="utf-8")
+
+    changes = _changed_files(project, sandbox)
+    assert changes.modified == [Path(".github/workflows/ci.yml"), Path("pom.xml")]
+
+
+def test_repair_scratch_files_are_not_part_of_the_patch(tmp_path):
+    project, sandbox = tmp_path / "p", tmp_path / "s"
+    project.mkdir()
+    sandbox.mkdir()
+    (project / "pom.xml").write_text("<project/>", encoding="utf-8")
+    (sandbox / "pom.xml").write_text("<project/>", encoding="utf-8")
+    for scratch in ("pom_backup.xml", "mavenLog.log", "output.log"):
+        (sandbox / scratch).write_text("scratch", encoding="utf-8")
+    (sandbox / "src.java").write_text("genuinely new", encoding="utf-8")
+
+    changes = _changed_files(project, sandbox)
+    assert changes.modified == []
+    assert changes.created == [Path("src.java")]
 
 
 class TestCustomSettings:

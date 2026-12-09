@@ -233,3 +233,70 @@ def test_the_repair_commits_on_its_own_branch(case, stub):
         capture_output=True, text=True, check=True,
     ).stdout
     assert "removedMethod" in original
+
+
+def test_a_bail_out_part_way_leaves_no_half_applied_patch(case, stub, monkeypatch):
+    """One bad response must not strand the files already patched.
+
+    The sources were written as each file came back from the model, so an
+    abort on a later file -- no code block here -- left the earlier ones
+    rewritten on disk under a category saying nothing was repaired. Those
+    edits were never built, never committed, and in the CLI showed up as a
+    diff over a build that still failed.
+    """
+    state, project, _ = case
+    _write_source(project, "com/example/other", "Client.java", SOURCE)
+    Path(state["logFilePath"]).write_text(
+        FAILING_LOG
+        + "[ERROR] /project/src/main/java/com/example/other/Client.java:[5,15] cannot find symbol\n",
+        encoding="utf-8",
+    )
+
+    # The first file comes back with a usable patch, the second does not.
+    stub["set_model"]("")  # sets the build log the stubbed builder would write
+    replies = iter([f"```java\n{PATCHED}```", "sorry, no idea"])
+    monkeypatch.setattr(compilation, "request_model",
+                        lambda _prompt_path: next(replies))
+
+    delta = compilation.repair_compilation(state)
+
+    assert delta["failureCategory"] == "ERROR_MODEL_RESPONSE"
+    assert stub["builds"] == 0
+    for package in ("com/example", "com/example/other"):
+        source = project / "src/main/java" / package / "Client.java"
+        assert source.read_text(encoding="utf-8") == SOURCE, package
+
+
+def test_every_patched_file_is_written_once_the_whole_set_succeeds(case, stub):
+    state, project, _ = case
+    _write_source(project, "com/example/other", "Client.java", SOURCE)
+    Path(state["logFilePath"]).write_text(
+        FAILING_LOG
+        + "[ERROR] /project/src/main/java/com/example/other/Client.java:[5,15] cannot find symbol\n",
+        encoding="utf-8",
+    )
+    stub["set_model"](f"```java\n{PATCHED}```")
+
+    delta = compilation.repair_compilation(state)
+
+    assert delta["failureCategory"] == "BUILD_SUCCESS"
+    for package in ("com/example", "com/example/other"):
+        source = project / "src/main/java" / package / "Client.java"
+        assert "renamedMethod" in source.read_text(encoding="utf-8"), package
+
+
+def test_the_java_version_repair_refuses_local_mode_instead_of_using_docker(case):
+    """It can only work by rebuilding in a container.
+
+    Under local build mode it used to call Docker directly anyway, pulling an
+    image a developer repairing their own checkout never asked for. Saying so
+    is better than doing it: the graph turns the error into REPAIR_ERROR and
+    the message reaches the attempt record.
+    """
+    from update_workflow.repairs import java_version
+
+    state, _, _ = case
+    assert state["buildMode"] == "local"
+
+    with pytest.raises(RuntimeError, match="local build mode cannot do"):
+        java_version.repair_java_version(state)

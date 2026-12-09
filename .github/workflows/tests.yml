@@ -91,6 +91,23 @@ jobs:
           PY
           /tmp/isolated/bin/update-workflow --help > /dev/null
 
+      # Importing is not using. The installed package used to anchor its
+      # .env on a path that only exists in a checkout, so a pip-installed
+      # run read no configuration at all and told the user to write the
+      # file they were already standing next to. Run the real CLI in a real
+      # project directory and check it gets past the config gate.
+      - name: Configuration is read from the user's project
+        run: |
+          mkdir -p /tmp/project && cd /tmp/project
+          printf 'LLM_TYPE=openai\nLLM=gpt-6-luna\nAPI_KEY=not-a-real-key\n' > .env
+          touch pom.xml
+          env -u LLM_TYPE -u LLM -u API_KEY \
+            /tmp/isolated/bin/update-workflow fix > out.txt 2>&1 || true
+          if grep -q "No model configured" out.txt; then
+            echo "the installed CLI ignored the project's .env:"; cat out.txt; exit 1
+          fi
+          echo "configuration was read from /tmp/project/.env"
+
   helper:
     name: Spoon/japicmp helper
     runs-on: ubuntu-latest

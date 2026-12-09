@@ -1,8 +1,14 @@
 # Configuration
 
-Everything is configured through the environment. `config.load_config()` loads
-`.env` from the repository root with `override=False`, so a real environment
+Everything is configured through the environment. `config.load_config(start)`
+searches for `.env` from `start` upwards -- the project being repaired, for
+`update-workflow fix` -- and falls back to the repository's own `.env` when
+running from a checkout. It loads with `override=False`, so a real environment
 variable always wins over the file. Copy `.env.example` to `.env` to start.
+
+The search matters for an installed package: your `.env` lives in the project
+you are repairing, not beside the wheel. Anchoring on the repository root, as
+this used to, meant a pip-installed run read no `.env` at all.
 
 `.env` and `.env.*` are gitignored (`.env.example` is re-admitted); so are
 `projects/`, `output/` and `costs_*.json`.
@@ -77,7 +83,7 @@ Empty strings are treated as unset for the numeric settings.
 | `PYTHON_EXECUTABLE` | `sys.executable` | Interpreter for child processes |
 | `CASE_RUNNER_MODULE` | `evaluation.case_runner` | Module the batch runner spawns per case |
 | `LLM_CLIENT_MODULE` | `update_workflow.llm.client` | Module `invoke.py` spawns per LLM call |
-| `UPDATE_WORKFLOW_JAVA_CLASSPATH` | `target/SpoonJapicmpHelper.jar` | Classpath for the Spoon/japicmp helper |
+| `UPDATE_WORKFLOW_JAVA_CLASSPATH` | `<working dir>/target/SpoonJapicmpHelper.jar`, only if that file exists | Classpath for the Spoon/japicmp helper. Left unset when the jar is not built, so `spoon.py` can say so rather than the JVM failing to load a main class |
 
 `PYTHON_EXECUTABLE` defaults to the running interpreter rather than a bare
 `python3`, which is very likely a different environment without the provider
@@ -95,14 +101,16 @@ output/<model>/result_repair_<model>.json   results, keyed by breaking commit
 output/<model>/incomplete_<model>.json      cases that reached no verdict
 output/<model>/<commit>/checkpoint.sqlite   LangGraph checkpoint
 output/<model>/<commit>/patches/patchN/     prompts, responses, diffs, logs
-costs_<model>_<pipeline>.json               token/cost accounting (repo root)
+costs_<model>_<pipeline>.json               token/cost accounting (see below)
 ```
 
 Read the first two with `python -m evaluation.report`.
 
 `<model>` is `LLM` with `/` replaced by `-`; the cost file replaces it with
-`_`. The CLI writes its patch folder into a temp workspace that is deleted when
-it exits.
+`_`. The cost file is written in `config.working_directory()`: the repository
+root in a checkout -- which is where `python -m evaluation.report` looks for
+it -- and the directory you invoked the tool from otherwise. The CLI writes
+its patch folder into a temp workspace that is deleted when it exits.
 
 ## Minimal working `.env`
 

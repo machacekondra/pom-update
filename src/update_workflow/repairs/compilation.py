@@ -44,7 +44,12 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
     store_errors(patch_folder, "prefix", error_map)
 
-    changed = False
+    # Collected, not applied, until every file has been through the model.
+    # Writing as we went meant an abort part way down the list -- a response
+    # with no code block, a file with no API change -- left the earlier files
+    # patched on disk under a category that says nothing was repaired, and
+    # those edits were never built or committed.
+    patched: list[tuple[Path, Path]] = []
     for error_path, errors in error_map.items():
         if not errors:
             continue
@@ -85,11 +90,13 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         diff = run(["diff", "-w", "-t", str(original_path), str(updated_path)], check=False)
         diff_path.write_text(diff.stdout, encoding="utf-8")
         if diff.stdout:
-            shutil.copyfile(updated_path, source_path)
-            changed = True
+            patched.append((updated_path, source_path))
 
-    if not changed:
+    if not patched:
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
+
+    for updated_path, source_path in patched:
+        shutil.copyfile(updated_path, source_path)
 
     commit_changes(project, f"Direct compilation failure repair attempt {prior_attempt}")
     new_log_path = patch_folder / "output.log"

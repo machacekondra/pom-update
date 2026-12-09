@@ -5,7 +5,7 @@ from typing import Any
 import requests
 import json
 
-from dotenv import load_dotenv
+from ...config import load_config
 
 from ..pricing import usage_for
 
@@ -23,7 +23,7 @@ class OpenRouterModels:
         #: Token usage for the last call, or None if none was reported.
         self.usage = None
 
-        load_dotenv()
+        load_config()
         self.provider = os.getenv("OPENROUTER_PROVIDER", None)
         self.provider_args = {
             "allow_fallbacks": False,
@@ -31,8 +31,9 @@ class OpenRouterModels:
         if self.provider:
             self.provider_args["order"] = [self.provider]
         self.temperature = float(os.getenv("LLM_TEMP", 0.0))
-        self.api_key = os.getenv("OPENROUTER_API_KEY")
         self.openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
+        # Same knob the other providers read, rather than a hardcoded 1000s.
+        self.timeout = float(os.getenv("TIMEOUT") or 600)
 
     def _generate_response(self):
         model_client = {
@@ -52,7 +53,7 @@ class OpenRouterModels:
                     # Shows in rankings on openrouter.ai.
                     "X-Title": "Update Workflow",
                 },
-                timeout=1000,
+                timeout=self.timeout,
                 data=json.dumps(model_client),
             )
             if response.status_code in RETRY_STATUS and attempt < MAX_ATTEMPTS:

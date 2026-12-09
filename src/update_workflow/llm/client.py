@@ -3,8 +3,7 @@ import fcntl
 import json
 import os
 from enum import Enum
-from dotenv import load_dotenv
-
+from ..config import load_config
 from .pricing import COST_FIELDS, empty_usage
 
 
@@ -82,7 +81,7 @@ def init_openroute(prompt, file_path):
 
 def get_llm_response(prompt, _llm_type: LLMType):
     file_prompt_path = os.path.relpath(prompt, start=os.getcwd())
-    load_dotenv()
+    load_config()
 
     with open(prompt, "r") as f:
         prompt_from_file = f.read()
@@ -164,7 +163,7 @@ class LLMResolver:
 
 
 if __name__ == "__main__":
-    load_dotenv()
+    load_config()
     llm_type_str = os.getenv("LLM_TYPE")
     try:
         llm_type = LLMType(llm_type_str)

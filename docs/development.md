@@ -42,13 +42,15 @@ The suite covers the parts that run without Docker or a real LLM:
 | `test_maven_errors.py` | Error grouping by file, the `store_errors` → batch-reader round trip, same-named classes in different packages, artifact-name length |
 | `test_graph_routing.py` | The routing predicates in isolation: every repairable category has a node, unimplemented ones record once and do not spin, terminal categories and the attempt limit stop the loop, `maxAttempts=0` |
 | `test_graph_execution.py` | The compiled graph with stubbed repairs: a crash is recorded and earlier attempts survive, success stops immediately, exhaustion, checkpoint reuse |
-| `test_repairs.py` | `repair_compilation` with the model and the build stubbed and everything else real: patch applied and rebuilt, prompt contents, no code block, unchanged patch, empty log, artifacts written, same-named classes, the Git branch and the recoverable original |
+| `test_repairs.py` | `repair_compilation` with the model and the build stubbed and everything else real: patch applied and rebuilt, prompt contents, no code block, unchanged patch, empty log, artifacts written, same-named classes, the Git branch and the recoverable original, no half-applied patch when one file aborts; plus the Java-version repair refusing local build mode |
 | `test_batch_results.py` | What reaches the results file: verdicts recorded, infrastructure failures parked as incomplete and retried, a late error discarding the case, and the `select_cases` rules |
 | `test_report.py` | Repaired/unrepaired counts, summed error metrics, incomplete reported separately, unpriced runs, multi-model discovery |
 | `test_pipeline_flags.py` | Flag parsing for each name, and that a typo raises rather than running as baseline |
 | `test_cli.py` | Bump detection end to end (uncommitted, committed, none, several), changed-file collection |
 | `test_detect.py` | Version resolution: properties, dependencyManagement, imported BOMs, remote parents, multi-module, one property moving several artifacts, and what must *not* count (plugin dependencies, unused managed entries) |
 | `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, prefix matching for dated releases, the price override |
+| `test_config_discovery.py` | `.env` found in the project and in a parent, the environment winning over the file, the checkout fallback, checkout detection, and the helper-jar default |
+| `test_werror.py` | The POM rewrite: every occurrence relaxed, comments and the default namespace preserved, no backup file, an unparseable POM survived |
 
 **Not covered:** the Java-version and Werror repairs, Docker handling, the
 provider SDK calls, and the Java helper's analysis. Changes there need manual

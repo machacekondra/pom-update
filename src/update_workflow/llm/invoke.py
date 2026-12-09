@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from ..config import ROOT, load_config, subprocess_env
+from ..config import load_config, subprocess_env, working_directory
 from ..process import run
 
 
@@ -18,7 +18,9 @@ def request_model(prompt_path: Path) -> str:
     module = os.getenv("LLM_CLIENT_MODULE", "update_workflow.llm.client")
     process = run(
         [python_executable, "-m", module, str(prompt_path)],
-        cwd=ROOT,
+        # The client writes its cost file relative to the working directory:
+        # the repository root in a checkout, the user's project otherwise.
+        cwd=working_directory(),
         check=False,
         env=subprocess_env(),
     )

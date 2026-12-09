@@ -275,7 +275,7 @@ def _reset_outputs(restart: bool, specific_files: list[str], projects_path: Path
         _remove_path(output_path)
 
 
-def _run_graph(request: dict[str, Any], graph_module: str,
+def _run_graph(request: dict[str, Any], case_runner_module: str,
                python_executable: str) -> dict[str, Any]:
     request_path: Path | None = None
     try:
@@ -285,7 +285,7 @@ def _run_graph(request: dict[str, Any], graph_module: str,
             request_path = Path(request_file.name)
             json.dump(request, request_file)
         process = _command(
-            [python_executable, "-m", graph_module, str(request_path)],
+            [python_executable, "-m", case_runner_module, str(request_path)],
             cwd=ROOT,
             check=False,
             env=_child_env(),
@@ -469,13 +469,13 @@ def _inconclusive_attempts(result: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: Path,
                   results_path: Path, incomplete_path: Path, max_attempts: int,
-                  graph_module: str, python_executable: str,
+                  case_runner_module: str, python_executable: str,
                   results: dict[str, Any], incomplete: dict[str, Any]) -> bool:
     commit = str(update["breakingCommit"])
     try:
         LOG.info("Processing breaking update %s", commit)
         request, _ = _case_request(update, projects_path, output_path, max_attempts)
-        graph_result = _run_graph(request, graph_module, python_executable)
+        graph_result = _run_graph(request, case_runner_module, python_executable)
         result = graph_result["result"]
         _enrich_result_metrics(result)
         result["breakingCommit"] = commit
@@ -539,7 +539,7 @@ def main() -> int:
     max_attempts = int(os.getenv("MAX_ATTEMPT", "3"))
     worker_count = max(1, int(os.getenv("BATCH_WORKERS", "4")))
     python_executable = os.getenv("PYTHON_EXECUTABLE") or sys.executable
-    graph_module = os.getenv("CASE_RUNNER_MODULE", "evaluation.case_runner")
+    case_runner_module = os.getenv("CASE_RUNNER_MODULE", "evaluation.case_runner")
 
     _reset_outputs(restart, specific_files, projects_path, output_path,
                    results_path, incomplete_path)
@@ -591,7 +591,7 @@ def main() -> int:
                 results_path=results_path,
                 incomplete_path=incomplete_path,
                 max_attempts=max_attempts,
-                graph_module=graph_module,
+                case_runner_module=case_runner_module,
                 python_executable=python_executable,
                 results=results,
                 incomplete=incomplete,

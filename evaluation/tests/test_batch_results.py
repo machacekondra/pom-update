@@ -55,7 +55,7 @@ def runner(tmp_path, monkeypatch):
             projects_path=tmp_path, output_path=tmp_path,
             results_path=state["results_path"],
             incomplete_path=state["incomplete_path"],
-            max_attempts=3, graph_module="x", python_executable="python",
+            max_attempts=3, case_runner_module="x", python_executable="python",
             results=state["results"], incomplete=state["incomplete"],
         )
 

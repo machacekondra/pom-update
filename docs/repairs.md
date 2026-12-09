@@ -110,9 +110,11 @@ JDK the build uses.
 5. Rebuild into `<project>/../output.log`, commit, return the new category plus
    the new image and log path.
 
-This node always builds in Docker; it does not go through `builders.py`.
-A local CLI run that classified as `JAVA_VERSION_FAILURE` would therefore need
-Docker.
+This node always builds in Docker; it does not go through `builders.py`,
+because its whole mechanism is "rebuild on a different JDK" and that means a
+container. Under `buildMode: local` it therefore refuses with an explanation
+rather than pulling an image the developer never asked for; `_guarded` turns
+that into `REPAIR_ERROR` and the message reaches the attempt record.
 
 ---
 
@@ -124,16 +126,19 @@ errors.
 1. Branch `repair_werror`, unless the previous category was already
    `WERROR_FAILURE`.
 2. If the log contains `system modules path not set in conjunction with
-   -source 11`, rewrite `pom.xml`: back it up to `pom_backup.xml`, then set
-   `maven.compiler.source`/`target` to `17` and
-   `maven.compiler.failOnWarning`/`failOnWarning` to `false` wherever those
-   elements appear.
+   -source 11`, rewrite `pom.xml` in place: set `maven.compiler.source`/`target`
+   to `17` and `maven.compiler.failOnWarning`/`failOnWarning` to `false` at
+   *every* occurrence, including inside profiles. No backup file is written --
+   step 1 has already committed the original, so Git holds it, and a stray
+   `pom_backup.xml` would otherwise be picked up by the next commit.
 3. Rebuild through `builders.builder_for(state)` into `output.log` beside the
    current log, commit, and return the new category.
 
-The POM is rewritten with `xml.etree.ElementTree`, which normalises formatting
-and drops comments — acceptable for a benchmark snapshot, worth knowing before
-pointing this node at a real repository.
+The POM is rewritten with `xml.etree.ElementTree`, parsed with
+`insert_comments=True` and with the Maven namespace registered as the default,
+so comments survive and `<project>` does not come back as `<ns0:project>`.
+Whitespace between elements is still normalised, so expect a slightly noisier
+diff than the four values that actually changed.
 
 ---
 

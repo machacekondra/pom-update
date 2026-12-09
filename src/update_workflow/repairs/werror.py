@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 from typing import Any
 
@@ -12,26 +12,47 @@ from ..maven import classify_log
 from ._common import prepare
 
 
+#: POM settings this repair relaxes, and what it relaxes them to.
+RELAXED_SETTINGS = {
+    "maven.compiler.source": "17",
+    "maven.compiler.target": "17",
+    "maven.compiler.failOnWarning": "false",
+    "failOnWarning": "false",
+}
+
+POM_NAMESPACE = "http://maven.apache.org/POM/4.0.0"
+
+
 def _replace_werror_java_version(project: Path) -> None:
+    """Relax the compiler settings in the POM, in place.
+
+    The original is recoverable from Git -- `new_branch` commits before any
+    repair touches the tree -- so this leaves no `pom_backup.xml` behind for
+    the next build to trip over or the next commit to pick up.
+    """
     pom = project / "pom.xml"
     if not pom.is_file():
         return
-    import xml.etree.ElementTree as ET
 
-    backup = pom.with_name("pom_backup.xml")
-    shutil.copyfile(pom, backup)
-    tree = ET.parse(pom)
-    root = tree.getroot()
-    wanted = {
-        "maven.compiler.source": "17",
-        "maven.compiler.target": "17",
-        "maven.compiler.failOnWarning": "false",
-        "failOnWarning": "false",
-    }
-    for element in root.iter():
-        tag = element.tag.rsplit("}", 1)[-1]
-        if tag in wanted:
-            element.text = wanted.pop(tag)
+    # Keep comments, and keep the POM namespace unprefixed. The default
+    # parser drops every comment and rewrites `<project>` as `<ns0:project>`,
+    # which turns a four-value edit into a diff across the whole file.
+    ElementTree.register_namespace("", POM_NAMESPACE)
+    parser = ElementTree.XMLParser(
+        target=ElementTree.TreeBuilder(insert_comments=True)
+    )
+    try:
+        tree = ElementTree.parse(pom, parser)
+    except ElementTree.ParseError:
+        return
+    for element in tree.getroot().iter():
+        if not isinstance(element.tag, str):
+            continue  # a comment or processing instruction
+        # Every occurrence, not just the first: a multi-module POM can set
+        # the same property in a profile as well as at the top level.
+        value = RELAXED_SETTINGS.get(element.tag.rsplit("}", 1)[-1])
+        if value is not None:
+            element.text = value
     tree.write(pom, encoding="utf-8", xml_declaration=True)
 
 

@@ -3,20 +3,9 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from typing import Any
 
 from .config import PipelineFlags
-from .maven import source_file
-
-
-def buggy_line(project: Path, error: dict[str, Any]) -> str:
-    source = source_file(project, error["clientFilePath"])
-    try:
-        line_number = int(error["clientLinePosition"])
-        return source.read_text(encoding="utf-8", errors="replace").splitlines()[line_number - 1].strip()
-    except (OSError, IndexError, ValueError):
-        return ""
 
 
 def _api_change_type(api_type: str) -> str:

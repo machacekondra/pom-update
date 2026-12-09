@@ -1,4 +1,4 @@
-from dotenv import load_dotenv
+from ...config import load_config
 from typing import Any
 
 import os
@@ -13,7 +13,7 @@ def extract_text(response) -> str:
 
 class GoogleModels:
     def __init__(self, model_name: str, prompt: str) -> None:
-        load_dotenv()
+        load_config()
 
         self.model_name = model_name
         self.prompt = prompt

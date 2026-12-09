@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -126,8 +127,10 @@ def _confirm(prompt: str) -> bool:
 
 
 def _run_fix(args: argparse.Namespace) -> int:
-    load_config()
     project = args.directory.resolve()
+    # Search for .env from the project being repaired, not from wherever the
+    # package happens to be installed.
+    load_config(project)
     if not (project / "pom.xml").is_file():
         print(f"No pom.xml in {project}", file=sys.stderr)
         return 2
@@ -232,26 +235,67 @@ def _run_fix(args: argparse.Namespace) -> int:
         shutil.rmtree(workspace, ignore_errors=True)
 
 
-def _changed_files(project: Path, sandbox: Path) -> list[Path]:
-    """Java sources the repair rewrote, as paths relative to the project."""
-    changed = []
-    for candidate in sorted(sandbox.rglob("*.java")):
-        if "target" in candidate.parts:
+#: Directories the repair's own bookkeeping owns, never part of a patch.
+IGNORED_DIRECTORIES = {".git", "target"}
+
+#: Files a repair leaves behind as scratch, likewise not part of the patch.
+IGNORED_FILES = {"pom_backup.xml", "mavenLog.log", "output.log"}
+
+
+@dataclass(frozen=True)
+class Changes:
+    """What the repair did to the sandbox, relative to the project."""
+
+    modified: list[Path]
+    created: list[Path]
+
+    def __bool__(self) -> bool:
+        return bool(self.modified or self.created)
+
+    def __len__(self) -> int:
+        return len(self.modified) + len(self.created)
+
+
+def _changed_files(project: Path, sandbox: Path) -> Changes:
+    """Everything the repair rewrote or added, as project-relative paths.
+
+    Not just `*.java`: the Werror repair edits `pom.xml` and the Java-version
+    repair edits workflow YAML. Globbing only Java sources meant those repairs
+    could succeed and the CLI would still report "no repair found" and apply
+    nothing, because it could not see what they had changed.
+    """
+    modified: list[Path] = []
+    created: list[Path] = []
+    for candidate in sorted(sandbox.rglob("*")):
+        if not candidate.is_file() or candidate.is_symlink():
             continue
         relative = candidate.relative_to(sandbox)
+        if IGNORED_DIRECTORIES.intersection(relative.parts):
+            continue
+        if relative.name in IGNORED_FILES:
+            continue
         original = project / relative
-        if original.is_file() and original.read_bytes() != candidate.read_bytes():
-            changed.append(relative)
-    return changed
+        if not original.exists():
+            created.append(relative)
+        elif original.is_file() and original.read_bytes() != candidate.read_bytes():
+            modified.append(relative)
+    return Changes(modified=modified, created=created)
 
 
 def _report(final: dict[str, Any], project: Path, sandbox: Path,
             args: argparse.Namespace) -> int:
     attempts = final.get("attempts", [])
     succeeded = any(attempt["successful"] for attempt in attempts)
-    changed = _changed_files(project, sandbox)
+    changes = _changed_files(project, sandbox)
 
-    if not changed:
+    if not changes:
+        # A green build with nothing changed is not a repair -- it means the
+        # failure did not reproduce in the sandbox. Say which of the two
+        # happened rather than reporting both as "no repair found".
+        if succeeded:
+            print("\nthe build passes in the sandbox without any change; "
+                  "nothing to apply")
+            return 0
         print(f"\nno repair found after {len(attempts)} attempt(s)")
         for attempt in attempts:
             detail = attempt.get("error") or attempt["failureCategory"]
@@ -259,9 +303,12 @@ def _report(final: dict[str, Any], project: Path, sandbox: Path,
         return 1
 
     print()
-    for relative in changed:
+    for relative in changes.modified:
         print(_diff(project / relative, sandbox / relative))
-    print(f"{len(changed)} file(s) changed; "
+    for relative in changes.created:
+        print(f"new file: {relative}")
+        print(_diff(Path(os.devnull), sandbox / relative))
+    print(f"{len(changes)} file(s) changed; "
           f"build {'passes' if succeeded else 'STILL FAILS'}")
 
     if not succeeded:
@@ -274,9 +321,11 @@ def _report(final: dict[str, Any], project: Path, sandbox: Path,
         print("not applied.")
         return 0
 
-    for relative in changed:
-        shutil.copyfile(sandbox / relative, project / relative)
-    print(f"applied to {len(changed)} file(s).")
+    for relative in (*changes.modified, *changes.created):
+        destination = project / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(sandbox / relative, destination)
+    print(f"applied to {len(changes)} file(s).")
     return 0
 
 

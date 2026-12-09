@@ -1,5 +1,5 @@
 import os
-from dotenv import load_dotenv
+from ...config import load_config
 
 import openai
 
@@ -15,7 +15,7 @@ class OpenAiModel:
         #: any. Read by the client to write the cost file.
         self.usage = None
 
-        load_dotenv()
+        load_config()
 
         self.temperature = float(os.getenv("LLM_TEMP") or 0.0)
         # `or None` so an unset/empty value falls back to the SDK default

@@ -1,4 +1,4 @@
-from dotenv import load_dotenv
+from ...config import load_config
 from typing import Any
 
 import os
@@ -15,7 +15,7 @@ class AnthropicModel:
         #: any. Read by the client to write the cost file.
         self.usage = None
 
-        load_dotenv()
+        load_config()
         # `or` rather than a getenv default: an unset *or empty* value both
         # used to reach int() and raise a bare TypeError/ValueError.
         self.max_tokens = min(int(os.getenv("MAX_TOKEN") or 4096), 8192)
