@@ -1,8 +1,14 @@
-"""Batch entrypoint for the LangGraph repair workflow.
+"""Batch entrypoint for the repair workflow: the evaluation harness.
 
-This replaces the former Java ``Bump`` class: it reads benchmark records,
-prepares local project snapshots from their Docker images, runs case graphs in
-parallel, persists results, and removes the original images after completion.
+Reads benchmark records, prepares local project snapshots from their Docker
+images, runs case graphs in parallel, persists results, and removes the
+original images after completion.
+
+This is not part of the installed package. It depends on `update_workflow`;
+nothing in `update_workflow` depends on it. Run it from the repository root:
+
+    python -m evaluation.batch
+    python -m evaluation.report
 """
 
 from __future__ import annotations
@@ -22,10 +28,12 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from ..config import PipelineFlags, subprocess_env
+from update_workflow.config import PipelineFlags, subprocess_env
 
 
-ROOT = Path(__file__).resolve().parents[3]
+#: Repository root. The evaluation harness lives beside the package it
+#: evaluates rather than inside it, so this is one level up, not three.
+ROOT = Path(__file__).resolve().parents[1]
 RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
 LOG = logging.getLogger("update-workflow.batch")
 RESULT_LOCK = threading.Lock()
@@ -46,6 +54,19 @@ INCONCLUSIVE_CATEGORIES = {"REPAIR_ERROR"}
 def _load_environment() -> None:
     load_dotenv(ROOT / ".env", override=False)
     os.environ.setdefault("UPDATE_WORKFLOW_JAVA_CLASSPATH", "target/SpoonJapicmpHelper.jar")
+
+
+def _child_env() -> dict[str, str]:
+    """Environment a case-runner child can import both halves from.
+
+    `subprocess_env` puts the package's `src/` on the path. The runner also
+    has to import `evaluation` itself, which lives at the repository root
+    and is deliberately not installed.
+    """
+    env = subprocess_env()
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{ROOT}{os.pathsep}{existing}" if existing else str(ROOT)
+    return env
 
 
 def _path_setting(name: str, default: str) -> Path:
@@ -267,7 +288,7 @@ def _run_graph(request: dict[str, Any], graph_module: str,
             [python_executable, "-m", graph_module, str(request_path)],
             cwd=ROOT,
             check=False,
-            env=subprocess_env(),
+            env=_child_env(),
         )
         if process.returncode != 0:
             raise RuntimeError(
@@ -402,7 +423,6 @@ def _case_request(update: dict[str, Any], projects_path: Path,
     request = {
         "pipeline": pipeline,
         "breakingUpdate": update,
-        "isBump": True,
         "maxAttempts": max_attempts,
     }
     return request, project
@@ -495,7 +515,7 @@ def main() -> int:
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(message)s")
     _load_environment()
 
-    benchmark_path = _path_setting("BENCHMARK_PATH", "benchmark")
+    benchmark_path = _path_setting("BENCHMARK_PATH", "evaluation/benchmark")
     projects_path = _path_setting("PROJECTS_PATH", "projects")
     output_base = _path_setting("OUTPUT_PATH", "output")
     model_name = os.getenv("LLM", "gpt-6-luna")
@@ -504,7 +524,7 @@ def main() -> int:
     results_path = output_path / f"result_repair_{safe_model_name}.json"
     incomplete_path = output_path / f"incomplete_{safe_model_name}.json"
     java_exclusions_path = _path_setting(
-        "JAVA_VERSION_INCOMPATIBILITY_FILE", "data/java_version_incompatibility.txt"
+        "JAVA_VERSION_INCOMPATIBILITY_FILE", "evaluation/data/java_version_incompatibility.txt"
     )
     api_diff_value = os.getenv("APIDIFF_FILE", "")
     api_diff_path = _path_setting("APIDIFF_FILE", api_diff_value) if api_diff_value else None
@@ -519,7 +539,7 @@ def main() -> int:
     max_attempts = int(os.getenv("MAX_ATTEMPT", "3"))
     worker_count = max(1, int(os.getenv("BATCH_WORKERS", "4")))
     python_executable = os.getenv("PYTHON_EXECUTABLE") or sys.executable
-    graph_module = os.getenv("LANGGRAPH_MODULE", "update_workflow.graph")
+    graph_module = os.getenv("CASE_RUNNER_MODULE", "evaluation.case_runner")
 
     _reset_outputs(restart, specific_files, projects_path, output_path,
                    results_path, incomplete_path)

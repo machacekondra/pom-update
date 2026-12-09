@@ -1,15 +1,16 @@
 """End-to-end runs of the compiled graph with the repair nodes stubbed.
 
 The real nodes need Docker and an LLM; these replace them to exercise the
-graph's own behaviour -- looping, error capture and checkpoint reuse.
-"""
+graph's own behaviour -- looping, error capture and the attempt limit.
 
-from langgraph.checkpoint.sqlite import SqliteSaver
+Resuming a case from a checkpoint belongs to the batch harness rather than
+the package, so it is covered in evaluation/tests/test_case_runner.py.
+"""
 
 from update_workflow import graph as graph_module
 
 
-def _request(tmp_path, max_attempts=3):
+def _state(tmp_path, max_attempts=3):
     return {
         "pipeline": {
             "clientFolder": str(tmp_path / "project"),
@@ -19,7 +20,18 @@ def _request(tmp_path, max_attempts=3):
         },
         "breakingUpdate": {"breakingCommit": "abc123"},
         "maxAttempts": max_attempts,
+        "dockerImage": "example:image",
+        "logFilePath": str(tmp_path / "maven.log"),
+        "attemptNumber": 1,
+        "attempts": [],
     }
+
+
+def _invoke(tmp_path, max_attempts=3):
+    return graph_module.build_graph().invoke(
+        _state(tmp_path, max_attempts),
+        config={"recursion_limit": max(25, 2 * max_attempts + 10)},
+    )
 
 
 def _stub_scaffolding(monkeypatch, tmp_path, category="COMPILATION_FAILURE"):
@@ -46,7 +58,7 @@ def test_crash_is_recorded_and_earlier_attempts_survive(monkeypatch, tmp_path):
     _stub_scaffolding(monkeypatch, tmp_path)
     monkeypatch.setattr(graph_module, "repair_compilation", flaky_repair)
 
-    final = graph_module._run(_request(tmp_path), None)
+    final = _invoke(tmp_path)
 
     categories = [attempt["failureCategory"] for attempt in final["attempts"]]
     assert categories == ["COMPILATION_FAILURE", "REPAIR_ERROR"]
@@ -63,7 +75,7 @@ def test_successful_repair_stops_immediately(monkeypatch, tmp_path):
     _stub_scaffolding(monkeypatch, tmp_path)
     monkeypatch.setattr(graph_module, "repair_compilation", repair)
 
-    final = graph_module._run(_request(tmp_path), None)
+    final = _invoke(tmp_path)
 
     assert calls["count"] == 1
     assert len(final["attempts"]) == 1
@@ -80,7 +92,7 @@ def test_unrepaired_case_stops_at_max_attempts(monkeypatch, tmp_path):
     _stub_scaffolding(monkeypatch, tmp_path)
     monkeypatch.setattr(graph_module, "repair_compilation", repair)
 
-    final = graph_module._run(_request(tmp_path, max_attempts=3), None)
+    final = _invoke(tmp_path, max_attempts=3)
 
     assert calls["count"] == 3
     assert len(final["attempts"]) == 3
@@ -91,31 +103,8 @@ def test_unimplemented_category_records_one_attempt(monkeypatch, tmp_path):
     no-op node and log that many phantom failures."""
     _stub_scaffolding(monkeypatch, tmp_path, category="TEST_FAILURE")
 
-    final = graph_module._run(_request(tmp_path, max_attempts=3), None)
+    final = _invoke(tmp_path, max_attempts=3)
 
     assert len(final["attempts"]) == 1
     assert final["attempts"][0]["failureCategory"] == "TEST_FAILURE"
     assert final["attempts"][0]["successful"] is False
-
-
-def test_completed_case_is_reused_from_its_checkpoint(monkeypatch, tmp_path):
-    """An attempt costs an LLM call and a full Maven build; re-running a
-    finished case should not repeat that work."""
-    calls = {"count": 0}
-
-    def repair(_state):
-        calls["count"] += 1
-        return {"failureCategory": "BUILD_SUCCESS"}
-
-    _stub_scaffolding(monkeypatch, tmp_path)
-    monkeypatch.setattr(graph_module, "repair_compilation", repair)
-
-    request = _request(tmp_path)
-    database = tmp_path / "checkpoint.sqlite"
-    with SqliteSaver.from_conn_string(str(database)) as saver:
-        first = graph_module._run(request, saver)
-        second = graph_module._run(request, saver)
-
-    assert calls["count"] == 1, "second run re-executed the repair"
-    assert first["attempts"] == second["attempts"]
-    assert database.exists()

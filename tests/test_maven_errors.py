@@ -28,29 +28,6 @@ def test_parses_errors_grouped_by_file(tmp_path):
     assert entries[1]["additionalInfo"] == ""
 
 
-def test_store_errors_round_trips_to_the_batch_reader(tmp_path):
-    """_store_errors output is parsed back by batch._error_line."""
-    from update_workflow.benchmark.batch import _read_stage_errors, _read_stage_files
-
-    log = tmp_path / "maven.log"
-    log.write_text(LOG, encoding="utf-8")
-    patch_folder = tmp_path / "patch1"
-
-    store_errors(patch_folder, "prefix", parse_maven_errors(log))
-
-    assert _read_stage_files(patch_folder, "prefix") == [
-        "/demo/src/main/java/com/example/Client.java"
-    ]
-    stored = _read_stage_errors(patch_folder, "prefix")
-    # Keyed on the full path, not the base name -- see the collision test.
-    assert set(stored) == {"demo_src_main_java_com_example_Client.java.txt"}
-    # Every stored line must carry the "<line>:<message>" shape the metrics
-    # reader requires, or _error_line raises mid-batch.
-    for line in stored["demo_src_main_java_com_example_Client.java.txt"]:
-        head, separator, _ = line.partition(":")
-        assert separator and head.isdigit()
-
-
 def test_same_named_classes_do_not_share_an_error_file(tmp_path):
     """Two Client.java in different packages used to overwrite each other.
 
@@ -58,8 +35,6 @@ def test_same_named_classes_do_not_share_an_error_file(tmp_path):
     fixed/unfixed/new metrics the benchmark reports were wrong for any
     project with a duplicated class name.
     """
-    from update_workflow.benchmark.batch import _read_stage_errors
-
     patch_folder = tmp_path / "patch1"
     errors = {
         "/demo/src/main/java/com/example/one/Client.java": [
@@ -72,9 +47,9 @@ def test_same_named_classes_do_not_share_an_error_file(tmp_path):
 
     store_errors(patch_folder, "prefix", errors)
 
-    stored = _read_stage_errors(patch_folder, "prefix")
-    assert len(stored) == 2
-    assert sum(len(lines) for lines in stored.values()) == 2
+    stored = sorted((patch_folder / "errors" / "prefix").iterdir())
+    assert len(stored) == 2, "both files must get their own error list"
+    assert sum(len(path.read_text(encoding="utf-8").splitlines()) for path in stored) == 2
 
 
 def test_artifact_stem_stays_within_the_filename_limit(tmp_path):

@@ -8,13 +8,15 @@ for that reason — for a compilation failure, that means asking an LLM for a
 patched source file — rebuilds, and repeats until the build passes or the
 attempt budget runs out.
 
-There are two front ends over the same engine:
+**`update-workflow fix`** ([CLI](cli.md)) is the product: one project, the
+developer's own checkout, their own Maven, nothing written without approval.
 
-- **`update-workflow fix`** ([CLI](cli.md)) — one project, the developer's own
-  checkout, their own Maven, nothing written without approval.
-- **`update-workflow-benchmark`** ([batch runner](benchmark-runner.md)) — many
-  BUMP benchmark cases, each reproduced inside its own Docker image, run in
-  parallel, results scored to JSON.
+The repository also holds an evaluation harness in
+[`evaluation/`](../evaluation/README.md) that drives the same engine over many
+BUMP benchmark cases, each reproduced inside its own Docker image, and scores
+the results. It is how a prompt change is shown to help or hurt. It depends on
+the package; **the package does not depend on it**, is built without it, and
+CI proves that by importing the wheel somewhere the harness does not exist.
 
 Both build the same LangGraph state machine and invoke it on the same state
 schema. The difference is confined to two state keys (`buildMode`,
@@ -23,11 +25,11 @@ schema. The difference is confined to two state keys (`buildMode`,
 ## Component map
 
 ```
-                 update-workflow fix            update-workflow-benchmark
-                 (cli/main.py)                  (benchmark/batch.py)
+                 update-workflow fix            evaluation harness
+                 (cli/main.py)                  (evaluation/batch.py)
                         |                                 |
                         |  in-process invoke()            |  subprocess per case
-                        |                                 |  (python -m update_workflow.graph)
+                        |                                 |  (evaluation/case_runner.py)
                         +----------------+----------------+
                                          |
                                    graph.py  (LangGraph state machine)
@@ -67,7 +69,7 @@ line-prefixed stdout protocol so logging can never corrupt the result.
 
 | Boundary | Invoked by | Protocol |
 | --- | --- | --- |
-| Batch runner → case graph | `benchmark/batch.py` | Request written to a temp JSON file, path passed as argv; the graph prints `UPDATE_WORKFLOW_GRAPH_RESULT=<json>` on stdout, logs to stderr |
+| Batch runner → case runner | `evaluation/batch.py` | Request written to a temp JSON file, path passed as argv; `evaluation/case_runner.py` prints `UPDATE_WORKFLOW_GRAPH_RESULT=<json>` on stdout, logs to stderr |
 | Repair → LLM | `llm/invoke.py` | `python -m update_workflow.llm.client <prompt-file>`; the response is the child's whole stdout |
 | Repair → Spoon/japicmp | `spoon.py` | Request JSON on stdin; the helper prints `UPDATE_WORKFLOW_SPOON_RESULT=<json>` on stdout, logs to stderr |
 
@@ -77,7 +79,9 @@ Each boundary exists for a reason:
   but a case drives Docker, Maven and an LLM; isolating it in a process means
   one wedged case cannot take down the run, and `COMMAND_TIMEOUT` can actually
   kill it. The local CLI has only one case, so it skips the boundary and calls
-  `build_graph().invoke(...)` directly.
+  `build_graph().invoke(...)` directly. That is why the protocol and the
+  checkpointer live in `evaluation/case_runner.py` and not in `graph.py`:
+  `build_graph` accepts a checkpointer but never picks one.
 - **LLM client as a subprocess.** Historical: the client was a standalone
   script. It is retained because it keeps provider SDK imports out of the graph
   process and makes the cost file a plain cross-process concern.

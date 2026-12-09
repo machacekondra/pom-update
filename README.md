@@ -82,20 +82,26 @@ rebuild after each repair attempt, and the jar downloads for the API diff:
 update-workflow fix --settings ~/.m2/corp-settings.xml
 ```
 
-### Running the benchmark
-
-```bash
-update-workflow-benchmark     # python -m update_workflow.benchmark.batch
-update-workflow-report        # summarise what the run produced
-```
-
 Baseline repair does not need Java at runtime; only the `*_API_DIFF` pipelines
 invoke the helper.
 
-`update-workflow-report` reads every `output/<model>/result_repair_<model>.json`
-and prints repaired/unrepaired counts, failure-category breakdowns, attempts
-per fix, error deltas and cost — with a side-by-side comparison when more than
-one model has been run. `--json` for machine-readable output.
+### Measuring it
+
+The benchmark harness lives in [`evaluation/`](evaluation/README.md). It is
+not part of the installed package — it is a checkout-only tool that drives the
+installed package over BUMP benchmark cases and scores the result, so a prompt
+or model change can be shown to help rather than asserted to:
+
+```bash
+pip install -e ".[evaluation]"
+python -m evaluation.batch      # run the cases
+python -m evaluation.report     # summarise what the run produced
+```
+
+The report reads every `output/<model>/result_repair_<model>.json` and prints
+repaired/unrepaired counts, failure-category breakdowns, attempts per fix,
+error deltas and cost — with a side-by-side comparison when more than one
+model has been run. `--json` for machine-readable output.
 
 ## Layout
 
@@ -103,7 +109,6 @@ one model has been run. `--json` for machine-readable output.
 src/update_workflow/      the workflow package
   graph.py                LangGraph state machine
   cli/                    `update-workflow fix` for a local checkout
-  benchmark/batch.py      batch runner over benchmark records
   builders.py             local Maven vs Docker build strategies
   config.py               environment and PIPELINE flags
   maven.py                log classification and error extraction
@@ -114,10 +119,10 @@ src/update_workflow/      the workflow package
   llm/client.py           provider dispatch and cost accounting
   llm/providers/          one module per model provider
 java/src/main/java/       Spoon/japicmp helper (io.github.projectlightpath.SpoonJapicmpHelper)
-tests/                    pytest suite
-data/                     API-diff and Java-version case lists
-benchmark/                drop BUMP case records here
+tests/                    pytest suite for the package
 docs/                     technical documentation
+evaluation/               benchmark harness -- not installed, not importable
+                          from the package; case lists, batch runner, report
 ```
 
 The helper is a separate process, not a library: the workflow writes a JSON

@@ -2,7 +2,7 @@
 
 import json
 
-from update_workflow.benchmark.report import discover, format_report, summarise
+from evaluation.report import discover, format_report, summarise
 
 
 def _case(original, attempts):

@@ -11,11 +11,11 @@ variable always wins over the file. Copy `.env.example` to `.env` to start.
 
 | Variable | Default | Read by | Effect |
 | --- | --- | --- | --- |
-| `BENCHMARK_PATH` | `benchmark` | `benchmark/batch.py` | Directory of BUMP case JSON records |
-| `PROJECTS_PATH` | `projects` | `benchmark/batch.py` | Where per-case project snapshots are written |
-| `OUTPUT_PATH` | `output` | `benchmark/batch.py` | Root of the output tree; results land in `<OUTPUT_PATH>/<model>/` |
-| `APIDIFF_FILE` | `data/api_diff.txt` | `benchmark/batch.py` | Case list used when `SPECIFIC_FILE` is unset |
-| `JAVA_VERSION_INCOMPATIBILITY_FILE` | `data/java_version_incompatibility.txt` | `benchmark/batch.py` | Commits to exclude from every run |
+| `BENCHMARK_PATH` | `evaluation/benchmark` | `evaluation/batch.py` | Directory of BUMP case JSON records |
+| `PROJECTS_PATH` | `projects` | `evaluation/batch.py` | Where per-case project snapshots are written |
+| `OUTPUT_PATH` | `output` | `evaluation/batch.py` | Root of the output tree; results land in `<OUTPUT_PATH>/<model>/` |
+| `APIDIFF_FILE` | `evaluation/data/api_diff.txt` | `evaluation/batch.py` | Case list used when `SPECIFIC_FILE` is unset |
+| `JAVA_VERSION_INCOMPATIBILITY_FILE` | `evaluation/data/java_version_incompatibility.txt` | `evaluation/batch.py` | Commits to exclude from every run |
 
 Relative values are resolved against the repository root, not the working
 directory. `~` is expanded.
@@ -29,7 +29,7 @@ directory. `~` is expanded.
 
 ⚠ With `SPECIFIC_FILE` **and** `APIDIFF_FILE` both empty, no case is selected
 and the run is a no-op. See
-[case selection](benchmark-runner.md#case-selection).
+[case selection](../evaluation/README.md#case-selection).
 
 ## Repair behaviour
 
@@ -75,7 +75,7 @@ Empty strings are treated as unset for the numeric settings.
 | `COMMAND_TIMEOUT` | `3600` | Wall-clock ceiling in seconds for **any** child process — Maven, Docker, the LLM call, a case graph |
 | `LOG_LEVEL` | `INFO` (`ERROR` for the CLI) | Root log level |
 | `PYTHON_EXECUTABLE` | `sys.executable` | Interpreter for child processes |
-| `LANGGRAPH_MODULE` | `update_workflow.graph` | Module the batch runner spawns per case |
+| `CASE_RUNNER_MODULE` | `evaluation.case_runner` | Module the batch runner spawns per case |
 | `LLM_CLIENT_MODULE` | `update_workflow.llm.client` | Module `invoke.py` spawns per LLM call |
 | `UPDATE_WORKFLOW_JAVA_CLASSPATH` | `target/SpoonJapicmpHelper.jar` | Classpath for the Spoon/japicmp helper |
 
@@ -98,7 +98,7 @@ output/<model>/<commit>/patches/patchN/     prompts, responses, diffs, logs
 costs_<model>_<pipeline>.json               token/cost accounting (repo root)
 ```
 
-Read the first two with `update-workflow-report`.
+Read the first two with `python -m evaluation.report`.
 
 `<model>` is `LLM` with `/` replaced by `-`; the cost file replaces it with
 `_`. The CLI writes its patch folder into a temp workspace that is deleted when

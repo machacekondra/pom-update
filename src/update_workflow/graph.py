@@ -5,29 +5,23 @@ function, so the compiled graph is an honest picture of what runs. A small
 Java helper is invoked only for the Spoon/japicmp analysis behind API-diff
 prompts.
 
-Progress is checkpointed per case. An attempt costs an LLM call plus a full
-Maven build in Docker, so a crash part way through a run should not throw
-away the attempts that already succeeded.
+`build_graph` takes an optional checkpointer but does not choose one. Running
+a case as its own process, resuming it from a checkpoint and reporting the
+result over a stdout protocol are all things a batch harness needs and a
+developer repairing one project does not, so they live with the harness.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import operator
-import os
-import sys
-from pathlib import Path
 from typing import Annotated, Any, Callable, TypedDict
 
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from .maven import classify_log
 from .patches import initialize_patch_folder
 from .repairs import repair_compilation, repair_java_version, repair_werror
-
-GRAPH_RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
 
 LOG = logging.getLogger("update_workflow.graph")
 
@@ -70,7 +64,6 @@ class RepairState(TypedDict, total=False):
     # Static case configuration.
     pipeline: dict[str, Any]
     breakingUpdate: dict[str, Any]
-    isBump: bool
     maxAttempts: int
     # How to rebuild. Keys absent from this schema are dropped by LangGraph,
     # so the build mode has to be declared here or every rebuild falls back
@@ -210,75 +203,3 @@ def build_graph(checkpointer: Any = None):
     )
     graph.add_edge("record_initial_failure", END)
     return graph.compile(checkpointer=checkpointer)
-
-
-def _initial_state(request: dict[str, Any]) -> RepairState:
-    pipeline = request["pipeline"]
-    return {
-        **request,
-        "dockerImage": pipeline["dockerImage"],
-        "logFilePath": pipeline["logFilePath"],
-        "attemptNumber": 1,
-        "attempts": [],
-    }
-
-
-def _run(request: dict[str, Any], checkpointer: Any) -> dict[str, Any]:
-    graph = build_graph(checkpointer)
-    max_attempts = int(request.get("maxAttempts", 3))
-    config: dict[str, Any] = {
-        "recursion_limit": max(25, 2 * max_attempts + 10),
-    }
-    if checkpointer is None:
-        return graph.invoke(_initial_state(request), config=config)
-
-    commit = str(request["breakingUpdate"]["breakingCommit"])
-    config["configurable"] = {"thread_id": commit}
-    snapshot = graph.get_state(config)
-    if snapshot.next:
-        LOG.info("Resuming case %s from checkpoint at %s", commit, snapshot.next)
-        return graph.invoke(None, config=config)
-    if snapshot.values:
-        LOG.info("Case %s already completed; reusing checkpointed result", commit)
-        return snapshot.values
-    return graph.invoke(_initial_state(request), config=config)
-
-
-def main() -> int:
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(message)s",
-        # stdout carries the result protocol line; logs must not touch it.
-        stream=sys.stderr,
-    )
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: python -m update_workflow.graph <case-request.json>")
-
-    request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-
-    if os.getenv("CHECKPOINT", "true").strip().lower() in {"1", "true", "yes", "on"}:
-        commit = str(request["breakingUpdate"]["breakingCommit"])
-        checkpoint_dir = Path(request["pipeline"]["outPutPatchFolder"]) / commit
-        checkpoint_dir.mkdir(parents=True, exist_ok=True)
-        with SqliteSaver.from_conn_string(str(checkpoint_dir / "checkpoint.sqlite")) as saver:
-            final_state = _run(request, saver)
-    else:
-        final_state = _run(request, None)
-
-    response = {
-        "result": {
-            "originalFailureCategory": final_state["originalFailureCategory"],
-            "attempts": final_state.get("attempts", []),
-        },
-        "pipeline": {
-            **request["pipeline"],
-            "dockerImage": final_state.get("dockerImage"),
-            "logFilePath": final_state.get("logFilePath"),
-        },
-    }
-    print(GRAPH_RESULT_PREFIX + json.dumps(response))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

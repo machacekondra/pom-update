@@ -1,18 +1,36 @@
-# Benchmark runner
+# Evaluation harness
 
-`src/update_workflow/benchmark/batch.py`, installed as
-`update-workflow-benchmark`. Reads BUMP benchmark records, prepares a local
-project snapshot from each case's Docker image, runs the case graphs in
-parallel, scores the results, and removes the images afterwards.
+How the repair is measured. This directory is **not part of the installed
+package**: it is not in the wheel, nothing under `src/update_workflow/` imports
+it, and CI enforces that by installing the wheel somewhere this directory does
+not exist. The dependency runs one way — the harness drives the package.
+
+`batch.py` reads BUMP benchmark records, prepares a local project snapshot from
+each case's Docker image, runs the case graphs in parallel, scores the results,
+and removes the images afterwards.
 
 ```bash
-update-workflow-benchmark
-# equivalently: python -m update_workflow.benchmark.batch
+pip install -e ".[evaluation]"   # the package, plus the SQLite checkpointer
+python -m evaluation.batch
 ```
+
+Run it from the repository root; it is reached by path, not by installation.
+`[evaluation]` adds `langgraph-checkpoint-sqlite`, which only the harness needs
+— the product never checkpoints.
+
+| File | What it is |
+| --- | --- |
+| `batch.py` | The runner: case selection, Docker snapshots, the worker pool, scoring |
+| `case_runner.py` | One case in one process: builds the graph, checkpoints it, prints the result line |
+| `report.py` | Reads the result files and summarises them |
+| `benchmark/` | Drop BUMP case records here |
+| `data/` | API-diff and Java-version case lists |
+| `run-bump-case.sh` | A single case, for manual verification |
+| `tests/` | The harness's own pytest suite |
 
 ## Input records
 
-`BENCHMARK_PATH` (default `benchmark/`) is scanned for `*.json` files, one
+`BENCHMARK_PATH` (default `evaluation/benchmark/`) is scanned for `*.json` files, one
 record per case. The directory in this repository is intentionally empty — the
 BUMP dataset is not vendored here. Invalid JSON is logged and skipped, not
 fatal.
@@ -85,11 +103,12 @@ Cases run on a `ThreadPoolExecutor` of `BATCH_WORKERS` threads. Each thread
 shells out to a fresh process:
 
 ```
-python -m $LANGGRAPH_MODULE <temp request file>
+python -m $CASE_RUNNER_MODULE <temp request file>
 ```
 
-with `config.subprocess_env()`. The request is
-`{pipeline, breakingUpdate, isBump: true, maxAttempts}`; the temp file is
+with `config.subprocess_env()`, plus the repository root on `PYTHONPATH` so the
+child can import `evaluation.case_runner`. The request is
+`{pipeline, breakingUpdate, maxAttempts}`; the temp file is
 deleted in a `finally`. Every child is bounded by `COMMAND_TIMEOUT`, so a
 wedged case cannot block its worker forever.
 
@@ -145,12 +164,12 @@ is a verdict and is recorded normally.
 ## Reading the results
 
 ```bash
-update-workflow-report                  # every model under output/
-update-workflow-report --json           # the same numbers, machine-readable
-update-workflow-report -o path/to/out   # a different output tree
+python -m evaluation.report                  # every model under output/
+python -m evaluation.report --json           # machine-readable
+python -m evaluation.report -o path/to/out   # a different output tree
 ```
 
-`benchmark/report.py` discovers every `<model>/result_repair_<model>.json`
+`report.py` discovers every `<model>/result_repair_<model>.json`
 under the output tree and prints, per model: case count, repaired and
 unrepaired with percentages, inconclusive count, the distribution of original
 and final failure categories, how many attempts each repair took, summed error

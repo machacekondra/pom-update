@@ -31,7 +31,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,evaluation]"
 
       - name: Test
         # The suite shells out to git, so give it an identity to commit with.
@@ -39,6 +39,57 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "CI"
           pytest -q
+
+  isolation:
+    name: Package stands alone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      # The evaluation harness may depend on the package. The package must
+      # never depend on the harness, or shipping it means shipping the
+      # benchmark. Build a wheel, install it somewhere the harness does not
+      # exist, and import everything.
+      - name: Build the wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir dist .
+
+      - name: No harness files in the distribution
+        run: |
+          python - <<'PY'
+          import glob, sys, zipfile
+          names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          leaked = [n for n in names
+                    if n.startswith("evaluation") or "benchmark" in n.lower()]
+          if leaked:
+              sys.exit(f"harness files leaked into the wheel: {leaked}")
+          print(f"clean: {len(names)} files, none from the harness")
+          PY
+
+      - name: Import the package with no harness on disk
+        # Installed into a bare venv, from /tmp, so neither evaluation/ nor
+        # the checkout is importable. langgraph-checkpoint-sqlite is left out
+        # deliberately: only the harness checkpoints.
+        run: |
+          python -m venv /tmp/isolated
+          /tmp/isolated/bin/pip install --quiet dist/*.whl
+          cd /tmp && /tmp/isolated/bin/python - <<'PY'
+          import importlib, importlib.util
+          for module in ("update_workflow.graph", "update_workflow.cli.main",
+                         "update_workflow.repairs", "update_workflow.builders",
+                         "update_workflow.docker", "update_workflow.llm.client",
+                         "update_workflow.cli.detect"):
+              importlib.import_module(module)
+          assert importlib.util.find_spec("evaluation") is None, "harness is importable"
+          print("package imports standalone")
+          PY
+          /tmp/isolated/bin/update-workflow --help > /dev/null
 
   helper:
     name: Spoon/japicmp helper

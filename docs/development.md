@@ -22,8 +22,6 @@ Entry points (`pyproject.toml`):
 | Command | Target |
 | --- | --- |
 | `update-workflow` | `update_workflow.cli.main:main` |
-| `update-workflow-benchmark` | `update_workflow.benchmark.batch:main` |
-| `update-workflow-report` | `update_workflow.benchmark.report:main` |
 
 ## Tests
 
@@ -57,7 +55,7 @@ provider SDK calls, and the Java helper's analysis. Changes there need manual
 verification — the single-case script is the cheapest route:
 
 ```bash
-./scripts/run-bump-case.sh <40-char-commit>.json
+./evaluation/run-bump-case.sh <40-char-commit>.json
 ```
 
 ## Extending
@@ -102,7 +100,7 @@ See [llm-layer.md](llm-layer.md#adding-a-provider).
 
 - **Shell out through `process.run`.** It is the single place the package calls
   `subprocess.run`, and the only way `COMMAND_TIMEOUT` is applied
-  consistently. `benchmark/batch.py` is the exception: it has its own
+  consistently. `evaluation/batch.py` is the exception: it has its own
   `_command`, which reads `COMMAND_TIMEOUT` from the environment directly.
 - **Everything in the state must be JSON-serialisable.** It is checkpointed to
   SQLite and shipped through a temp file to a subprocess. Derive objects from
@@ -132,11 +130,9 @@ src/update_workflow/
   llm/invoke.py           runs the client as a child process
   llm/providers/          one module per model provider
   cli/                    `update-workflow fix`
-  benchmark/batch.py      batch runner over BUMP records
-  benchmark/report.py     `update-workflow-report` over the output tree
+
 java/src/main/java/       Spoon/japicmp helper
-tests/                    pytest suite
-data/                     API-diff and Java-version case lists
-benchmark/                drop BUMP case records here
-scripts/run-bump-case.sh  fetch and run one upstream BUMP case
+tests/                    pytest suite for the package
+evaluation/               the benchmark harness -- not installed, not
+                          importable from the package; see its README
 ```

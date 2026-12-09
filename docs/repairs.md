@@ -143,4 +143,4 @@ The batch runner only loads records whose `failureCategory` is
 `COMPILATION_FAILURE`, so the Java-version and Werror nodes cannot be reached
 from a batch run even though the graph implements them. They are reachable from
 the CLI (which classifies whatever the local build produced) and from a direct
-`python -m update_workflow.graph` invocation.
+`python -m evaluation.case_runner` invocation.

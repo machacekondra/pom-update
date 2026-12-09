@@ -5,9 +5,9 @@ nine prompting pipelines -- which is the reason the pipelines exist -- meant
 opening raw JSON by hand, so in practice nobody checked, and a run that lost
 a third of its cases to rate limits looked exactly like one that did not.
 
-    update-workflow-report                 # every model under output/
-    update-workflow-report --json          # the same numbers, machine-readable
-    update-workflow-report -o path/to/out  # a different output tree
+    python -m evaluation.report                 # every model under output/
+    python -m evaluation.report --json          # machine-readable
+    python -m evaluation.report -o path/to/out  # a different output tree
 """
 
 from __future__ import annotations
@@ -19,7 +19,11 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from ..config import ROOT, load_config
+from update_workflow.config import load_config
+
+#: Repository root -- where the LLM client writes its cost files,
+#: because child processes run with the repository as their cwd.
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -171,7 +175,7 @@ def format_report(reports: dict[str, dict[str, Any]]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="update-workflow-report",
+        prog="python -m evaluation.report",
         description="Summarise the results of one or more benchmark runs.",
     )
     parser.add_argument("-o", "--output", type=Path, default=None,

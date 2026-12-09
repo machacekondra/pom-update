@@ -12,10 +12,12 @@ These pages explain how it is put together and why.
 | [Pipelines and prompts](pipelines-and-prompts.md) | `PIPELINE` flags, prompt construction, response extraction |
 | [LLM layer](llm-layer.md) | Provider dispatch, the subprocess boundary, cost accounting |
 | [Java helper](java-helper.md) | The Spoon/japicmp process, its JSON protocol, building it |
-| [Benchmark runner](benchmark-runner.md) | Case selection, Docker snapshotting, result metrics |
 | [Local CLI](cli.md) | `update-workflow fix`: detection, sandboxing, applying the patch |
 | [Configuration](configuration.md) | Every environment variable, where it is read, what it affects |
 | [Development](development.md) | Setup, tests, and how to extend each layer |
+
+The benchmark harness is not part of the product and is documented separately,
+in [`evaluation/README.md`](../evaluation/README.md).
 
 ## Reading order
 

@@ -43,7 +43,6 @@ declared here**, so adding a field to the state means adding it to the schema.
 | --- | --- | --- |
 | `pipeline` | `dict` | Per-case paths and dependency coordinates (see below) |
 | `breakingUpdate` | `dict` | The BUMP record, or a synthetic one for the CLI |
-| `isBump` | `bool` | Set by the batch runner; informational |
 | `maxAttempts` | `int` | Repair attempts before giving up |
 
 ### Build mode
@@ -114,7 +113,7 @@ An attempt record looks like:
 
 `error` is present only when the repair raised. The batch runner adds file and
 error metrics to each attempt afterwards — see
-[benchmark runner](benchmark-runner.md#result-metrics).
+[evaluation harness](../evaluation/README.md#result-metrics).
 
 ## Failure categories
 
@@ -189,16 +188,29 @@ that is deleted at the end, so there is nothing to resume into.
 
 ## Running the graph standalone
 
-```bash
-python -m update_workflow.graph case-request.json
+`graph.py` is a library: it exports `build_graph` and nothing else — no
+`main`, no argument parsing, no stdout protocol. Calling it yourself is two
+lines:
+
+```python
+from update_workflow.graph import build_graph
+
+result = build_graph().invoke(state, config={"recursion_limit": 100})
 ```
 
-The argument is a JSON file holding `{pipeline, breakingUpdate, isBump,
-maxAttempts}`. The result is printed as a single
-`UPDATE_WORKFLOW_GRAPH_RESULT=<json>` line on stdout; all logging goes to
-stderr so it cannot corrupt that line. The response carries
-`result.originalFailureCategory`, `result.attempts`, and the pipeline dict with
-the final `dockerImage` and `logFilePath` merged in.
+The evaluation harness wraps that in a command-line entry point, because it
+runs each case in its own process:
+
+```bash
+python -m evaluation.case_runner case-request.json
+```
+
+The argument is a JSON file holding `{pipeline, breakingUpdate, maxAttempts}`.
+The result is printed as a single `UPDATE_WORKFLOW_GRAPH_RESULT=<json>` line on
+stdout; all logging goes to stderr so it cannot corrupt that line. The response
+carries `result.originalFailureCategory`, `result.attempts`, and the pipeline
+dict with the final `dockerImage` and `logFilePath` merged in. See
+[`evaluation/README.md`](../evaluation/README.md).
 
 ## Reference
 

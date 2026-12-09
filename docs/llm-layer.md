@@ -136,7 +136,7 @@ Rates are standard list prices in USD per million tokens, refreshed on
 - An unlisted model reports its token counts with cost left at 0.0 rather than
   raising — an unknown model used to raise `KeyError` and kill the whole repair
   attempt. OpenRouter reports its per-request charge when the API provides it.
-  `update-workflow-report` distinguishes an unpriced run from a genuinely free
+  `python -m evaluation.report` distinguishes an unpriced run from a genuinely free
   run by printing `unpriced`.
 
 GPT-6 Luna's rate changes above 272k prompt tokens. These estimates use

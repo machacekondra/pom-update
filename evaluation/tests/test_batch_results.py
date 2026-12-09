@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from update_workflow.benchmark import batch
+from evaluation import batch
 
 COMMIT = "0" * 40
 

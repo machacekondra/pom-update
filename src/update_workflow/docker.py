@@ -2,13 +2,35 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 from .process import run
 
-JAVA_BASE_IMAGE = "ghcr.io/chains-project/breaking-updates:base-image"
-JAVA_17_IMAGE = f"{JAVA_BASE_IMAGE}-java-17"
+
+def java_base_image(java_version: str) -> str:
+    """Base image to rebuild on when the JDK is too old for the dependency.
+
+    There is no default. This used to be hardcoded to the BUMP benchmark's
+    `ghcr.io/chains-project/breaking-updates` images, which meant a developer
+    repairing their own project had a research group's container pulled onto
+    their machine. Point `JAVA_BASE_IMAGE` at an image with a JDK new enough
+    for the dependency; `JAVA_BASE_IMAGE_JAVA_17` overrides it for the
+    specific case of needing exactly Java 17.
+    """
+    if java_version == "Java 17":
+        specific = os.getenv("JAVA_BASE_IMAGE_JAVA_17")
+        if specific:
+            return specific
+    image = os.getenv("JAVA_BASE_IMAGE")
+    if not image:
+        raise RuntimeError(
+            "This build needs a newer JDK than the image it ran in "
+            f"({java_version}). Set JAVA_BASE_IMAGE to a base image carrying "
+            "a suitable JDK, or rebuild the project yourself on one."
+        )
+    return image
 
 
 def docker_command(command: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -39,12 +61,12 @@ def commit_project_to_image(image: str, project: Path) -> str:
 
 def create_java_version_image(project: Path, java_version: str) -> str:
     project_name = project.resolve().name
-    # Scope the tag to the case, not just the project. BUMP carries many
-    # breaking commits per upstream project, so a project-only tag let
-    # concurrent batch workers overwrite each other's images.
+    # Scope the tag to the enclosing directory, not just the project. A batch
+    # of cases can hold many checkouts of one upstream project, and a
+    # project-only tag let concurrent workers overwrite each other's images.
     case_id = project.resolve().parent.name
-    base_image = JAVA_17_IMAGE if java_version == "Java 17" else JAVA_BASE_IMAGE
-    tag_suffix = "breaking-update-java-17" if java_version == "Java 17" else "base"
+    base_image = java_base_image(java_version)
+    tag_suffix = "java-17" if java_version == "Java 17" else "base"
     image_tag = f"{case_id}-{project_name}".lower() + f":{tag_suffix}"
     ensure_image(base_image)
     container = docker_command([

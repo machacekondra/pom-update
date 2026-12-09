@@ -27,10 +27,9 @@ fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/.." && pwd)
-runner="$repo_root/.venv/bin/update-workflow-benchmark"
 python="$repo_root/.venv/bin/python"
 
-if [[ ! -x "$runner" || ! -x "$python" ]]; then
+if [[ ! -x "$python" ]]; then
   echo "The project virtual environment is missing. Create .venv and install the project first." >&2
   exit 1
 fi
@@ -116,8 +115,10 @@ export JAVA_VERSION_INCOMPATIBILITY_FILE="$java_exclusions"
 export BATCH_WORKERS="${BATCH_WORKERS:-1}"
 
 echo "Running benchmark case $commit"
+# Run from the repository root: the harness is not installed, so `-m` finds
+# it via the working directory rather than site-packages.
 cd "$repo_root"
-"$runner"
+"$python" -m evaluation.batch
 
 echo "Benchmark output: $output_path"
 echo "Project snapshot: $projects_path"
