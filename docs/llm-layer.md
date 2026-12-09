@@ -105,9 +105,9 @@ Structure:
 
 ```json
 {
-  "gemini-2.0-flash-001": {
+  "gpt-6-luna": {
     "prompt_tokens": 12044, "completion_tokens": 3310, "total_tokens": 15354,
-    "prompt_cost": 0.0012, "completion_cost": 0.0013, "total_cost": 0.0025,
+    "prompt_cost": 0.001204, "completion_cost": 0.001655, "total_cost": 0.002859,
     "results": [ { "...one entry per call...", "file_path": "output/…_prompt.txt" } ]
   }
 }
@@ -123,24 +123,25 @@ concurrent worker is already writing.
 
 ### Pricing
 
-`llm/pricing.py` holds one table for all four providers. Keys are matched as
-**prefixes, longest first**, so a dated or versioned release
-(`claude-3-5-sonnet-20241022`, `gpt-4o-mini-2024-07-18`) resolves to its
-family's rate, and `gpt-4o-mini` beats the shorter `gpt-4o` entry.
+`llm/pricing.py` holds the built-in rates for GPT-6 and newer OpenAI models.
+Keys are matched as **prefixes**, so a dated release such as
+`gpt-6-luna-2026-12-01` resolves to its family's rate.
 
-Rates are list prices in USD per million tokens. They will go stale, so there
-are two escape hatches:
+Rates are standard list prices in USD per million tokens, refreshed on
+2026-12-09. They can go stale, so there are two escape hatches:
 
 - `LLM_PRICE_PROMPT` / `LLM_PRICE_COMPLETION` override the rate for whatever
   model the run uses. A malformed value falls back to the table rather than
   raising.
-- An **unlisted model reports its token counts with cost left at 0.0** rather
-  than raising — an unknown model used to raise `KeyError` and kill the whole
-  repair attempt. `update-workflow-report` distinguishes this from a genuinely
-  free run by printing `unpriced`.
+- An unlisted model reports its token counts with cost left at 0.0 rather than
+  raising — an unknown model used to raise `KeyError` and kill the whole repair
+  attempt. OpenRouter reports its per-request charge when the API provides it.
+  `update-workflow-report` distinguishes an unpriced run from a genuinely free
+  run by printing `unpriced`.
 
-Google's >128k prompt tier is expressed as an `over_128k` entry and applied by
-`usage_for` automatically.
+GPT-6 Luna's rate changes above 272k prompt tokens. These estimates use
+standard rates and do not account for cached input discounts or special
+processing modes.
 
 ### Why a streamed OpenAI call used to report nothing
 

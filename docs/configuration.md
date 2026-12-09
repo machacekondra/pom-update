@@ -108,7 +108,7 @@ it exits.
 
 ```ini
 LLM_TYPE=openai
-LLM=gpt-4o-mini
+LLM=gpt-6-luna
 API_KEY=sk-…
 PIPELINE=BASELINE
 MAX_ATTEMPT=3

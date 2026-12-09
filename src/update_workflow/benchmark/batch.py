@@ -498,7 +498,7 @@ def main() -> int:
     benchmark_path = _path_setting("BENCHMARK_PATH", "benchmark")
     projects_path = _path_setting("PROJECTS_PATH", "projects")
     output_base = _path_setting("OUTPUT_PATH", "output")
-    model_name = os.getenv("LLM", "gpt-4o-mini")
+    model_name = os.getenv("LLM", "gpt-6-luna")
     safe_model_name = model_name.replace("/", "-")
     output_path = output_base / safe_model_name
     results_path = output_path / f"result_repair_{safe_model_name}.json"

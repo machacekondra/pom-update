@@ -83,7 +83,7 @@ def _missing_llm_config() -> str | None:
     if not os.getenv(key):
         return f"LLM_TYPE={provider} needs {key} to be set."
     if not os.getenv("LLM"):
-        return "LLM is not set (the model name, e.g. LLM=gpt-4o-mini)."
+        return "LLM is not set (the model name, e.g. LLM=gpt-6-luna)."
     return None
 
 

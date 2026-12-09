@@ -46,8 +46,8 @@ class GoogleModels:
     def token_cost(response: dict, model_name: str) -> Any:
         """Cost record for one call, from the shared price table.
 
-        Google bills a higher rate above 128k prompt tokens for some models;
-        `usage_for` applies that tier itself.
+        `usage_for` applies the model's configured long-context tier when one
+        is listed in the shared pricing table.
         """
         metadata = response.get("usage_metadata") or {}
         return usage_for(

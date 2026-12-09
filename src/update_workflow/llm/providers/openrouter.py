@@ -41,6 +41,7 @@ class OpenRouterModels:
             "temperature": self.temperature,
             "include_reasoning": self.include_reasoning,
             "provider": self.provider_args,
+            "usage": {"include": True},
         }
 
         for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -79,10 +80,17 @@ class OpenRouterModels:
 
     @staticmethod
     def token_cost(response: Any, model_name: str):
-        """Cost record for one call, from the shared price table."""
+        """Use OpenRouter's reported charge; fall back to token rates if absent."""
         usage = response.get("usage") or {}
-        return usage_for(
+        record = usage_for(
             model_name,
             usage.get("prompt_tokens", 0),
             usage.get("completion_tokens", 0),
         )
+        reported_cost = usage.get("cost")
+        if reported_cost is not None:
+            # OpenRouter reports an exact total but not the split by token type.
+            record["prompt_cost"] = 0.0
+            record["completion_cost"] = 0.0
+            record["total_cost"] = float(reported_cost)
+        return record

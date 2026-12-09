@@ -2,20 +2,23 @@
 
 Every provider used to carry its own copy of the usage dict, its own price
 table and its own rate lookup. Three consequences: the tables drifted apart,
-two of the four providers never recorded anything at all, and the default
-model (`gpt-4o-mini`) appeared in no table, so even a tracked run reported a
-cost of zero.
+two of the four providers never recorded anything at all, and the configured
+default (`gpt-6-luna`) was absent from the old table, so tracked runs reported
+a cost of zero.
 
-Rates are **list prices in USD per million tokens**, correct to the best of
-our knowledge when written and certain to go stale. They are a convenience,
-not a billing source. Two escape hatches:
+Rates are standard **list prices in USD per million tokens**, refreshed on
+2026-12-09 from OpenAI's public API price list. They can still go stale,
+and do not include cache discounts, free-tier allowances, or special
+processing modes. OpenRouter reports the actual per-request charge, so its
+cost is read from the response instead of being estimated from this table.
+Two escape hatches:
 
 * `LLM_PRICE_PROMPT` / `LLM_PRICE_COMPLETION` override the rate for whatever
   model the run is using. Set them when the built-in number is wrong, or when
   you are on a model nobody has added here.
-* An unknown model still reports its **token counts** with cost left at 0.0.
-  Tokens are always known; prices are only known for the models listed below.
-  Guessing a rate would be worse than reporting none.
+* Models without a built-in price still report their **token counts** with
+  cost left at 0.0. The built-in table intentionally contains GPT-6 and newer
+  OpenAI models only. Guessing a rate would be worse than reporting none.
 """
 
 from __future__ import annotations
@@ -29,49 +32,26 @@ COST_FIELDS = (
     "prompt_cost", "completion_cost", "total_cost",
 )
 
-#: model prefix -> {prompt, completion, [over_128k: {prompt, completion}]}
+#: model prefix -> {prompt, completion, [over_context: threshold + rates]}
 #:
 #: Keys are matched as **prefixes**, longest first, so a dated or versioned
-#: release (`claude-3-5-sonnet-20241022`, `gpt-4o-mini-2024-07-18`) picks up
-#: its family's rate without needing its own entry.
+#: release (`gpt-6-luna-2026-12-01`) picks up its family's rate without needing
+#: its own entry.
 RATES: dict[str, dict[str, Any]] = {
     # OpenAI
-    "gpt-4o-mini": {"prompt": 0.15, "completion": 0.60},
-    "gpt-4o": {"prompt": 2.50, "completion": 10.00},
-    "gpt-4.1-mini": {"prompt": 0.40, "completion": 1.60},
-    "gpt-4.1": {"prompt": 2.00, "completion": 8.00},
-    "o3-mini": {"prompt": 1.10, "completion": 4.40},
-    "o4-mini": {"prompt": 1.10, "completion": 4.40},
-
-    # Anthropic
-    "claude-3-5-haiku": {"prompt": 0.80, "completion": 4.00},
-    "claude-3-5-sonnet": {"prompt": 3.00, "completion": 15.00},
-    "claude-3-7-sonnet": {"prompt": 3.00, "completion": 15.00},
-    "claude-haiku-4": {"prompt": 1.00, "completion": 5.00},
-    "claude-sonnet-4": {"prompt": 3.00, "completion": 15.00},
-    "claude-opus-4": {"prompt": 15.00, "completion": 75.00},
-
-    # Google
-    "gemini-1.5-pro-001": {
-        "prompt": 3.50, "completion": 10.50,
-        "over_128k": {"prompt": 7.00, "completion": 21.00},
+    "gpt-6.2-astra": {"prompt": 8.00, "completion": 40.00},
+    "gpt-6.2-sol": {"prompt": 2.00, "completion": 10.00},
+    "gpt-6.1-terra": {"prompt": 1.00, "completion": 5.00},
+    "gpt-6.1-sol": {"prompt": 2.00, "completion": 10.00},
+    "gpt-6-astra": {"prompt": 10.00, "completion": 50.00},
+    "gpt-6-sol": {"prompt": 2.00, "completion": 10.00},
+    "gpt-6-luna": {
+        "prompt": 0.10, "completion": 0.50,
+        "over_context": {
+            "threshold": 272_000, "prompt": 0.20, "completion": 0.75,
+        },
     },
-    "gemini-1.5-pro-002": {
-        "prompt": 1.25, "completion": 5.00,
-        "over_128k": {"prompt": 2.50, "completion": 10.00},
-    },
-    "gemini-2.0-flash-001": {"prompt": 0.1, "completion": 0.4},
-
-    # OpenRouter
-    "deepseek-v2.5": {"prompt": 2.00, "completion": 2.00},
-    "deepseek-v3": {"prompt": 0.14, "completion": 0.28},
-    "deepseek/deepseek-chat": {"prompt": 0.14, "completion": 0.28},
-    "deepseek/deepseek-chat:free": {"prompt": 0.14, "completion": 0.28},
-    "qwen/qwen2.5-32b-instruct": {"prompt": 0.79, "completion": 0.79},
 }
-
-#: Google charges a higher rate above this prompt size for some models.
-LONG_CONTEXT_THRESHOLD = 128_000
 
 
 def empty_usage() -> dict[str, Any]:
@@ -99,8 +79,8 @@ def rates_for(model_name: str | None, prompt_tokens: int = 0) -> dict[str, float
     """Rate card for a model, or None when nobody has priced it.
 
     The environment override wins. Otherwise the longest matching prefix in
-    `RATES` wins, so `gpt-4o-mini-2024-07-18` resolves to the `gpt-4o-mini`
-    entry rather than the shorter `gpt-4o` one.
+    `RATES` wins, so a dated model ID resolves to its family entry. Entries
+    Entries with `over_context` rates switch above that model's threshold.
     """
     override = _environment_rates()
     if override is not None:
@@ -111,8 +91,12 @@ def rates_for(model_name: str | None, prompt_tokens: int = 0) -> dict[str, float
     if not matches:
         return None
     entry = RATES[max(matches, key=len)]
-    if prompt_tokens > LONG_CONTEXT_THRESHOLD and "over_128k" in entry:
-        return entry["over_128k"]
+    long_context = entry.get("over_context")
+    if long_context and prompt_tokens > long_context["threshold"]:
+        return {
+            "prompt": long_context["prompt"],
+            "completion": long_context["completion"],
+        }
     return {"prompt": entry["prompt"], "completion": entry["completion"]}
 
 

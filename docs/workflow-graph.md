@@ -106,7 +106,7 @@ An attempt record looks like:
 {
   "index": 1,
   "failureCategory": "BUILD_SUCCESS",
-  "outputFolder": "/…/output/gpt-4o-mini/<commit>/patches/patch1",
+  "outputFolder": "/…/output/gpt-6-luna/<commit>/patches/patch1",
   "successful": true,
   "error": "repair_compilation: RuntimeError: …"
 }
