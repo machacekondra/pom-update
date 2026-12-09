@@ -3,12 +3,17 @@ from dotenv import load_dotenv
 
 import openai
 
+from ..pricing import usage_for
+
 
 class OpenAiModel:
     def __init__(self, model_name, prompt):
 
         self.model_name = model_name
         self.prompt = prompt
+        #: Token usage for the last call, or None if the API did not report
+        #: any. Read by the client to write the cost file.
+        self.usage = None
 
         load_dotenv()
 
@@ -41,6 +46,7 @@ class OpenAiModel:
             request["reasoning_effort"] = self.reasoning_effort
             completion = self.client.chat.completions.create(**request)
             response_text = completion.choices[0].message.content or ""
+            self._record_usage(completion)
             return response_text
 
         # GPT-5/GPT-6 chat models do not accept temperature. Older chat models
@@ -48,10 +54,32 @@ class OpenAiModel:
         if not self.model_name.startswith(("gpt-5", "gpt-6")):
             request["temperature"] = self.temperature
         request["stream"] = True
-        stream = self.client.chat.completions.create(**request)
+        # A streamed completion carries no usage unless it is asked for, which
+        # is why this provider reported no cost at all. The usage arrives in a
+        # final chunk that has no choices.
+        request["stream_options"] = {"include_usage": True}
+        try:
+            stream = self.client.chat.completions.create(**request)
+        except openai.BadRequestError:
+            # OpenAI-compatible endpoints do not all implement stream_options.
+            # Losing the usage record is acceptable; losing the repair is not.
+            request.pop("stream_options")
+            stream = self.client.chat.completions.create(**request)
 
         for chunk in stream:
             if chunk.choices and chunk.choices[0].delta.content:
                 response_text += chunk.choices[0].delta.content
+            if getattr(chunk, "usage", None):
+                self._record_usage(chunk)
 
         return response_text
+
+    def _record_usage(self, completion):
+        usage = getattr(completion, "usage", None)
+        if usage is None:
+            return
+        self.usage = usage_for(
+            self.model_name,
+            getattr(usage, "prompt_tokens", 0),
+            getattr(usage, "completion_tokens", 0),
+        )

@@ -5,6 +5,7 @@ import os
 from enum import Enum
 from dotenv import load_dotenv
 
+from .pricing import COST_FIELDS, empty_usage
 
 
 class LLMType(Enum):
@@ -20,6 +21,20 @@ class LLMType(Enum):
         return LLMResolver.get_model(self, prompt, file_path)
 
 
+def _record(usage, file_path):
+    """Persist one call's token usage.
+
+    Every provider exposes the same `.usage` record, so this is the single
+    place cost gets written. A provider that could not report usage records
+    nothing rather than a zeroed row that would read as a free call.
+    """
+    if not usage:
+        return
+    entry = dict(usage)
+    entry['file_path'] = file_path
+    update_costs(LLMResolver(), os.getenv("LLM"), entry)
+
+
 def init_gpt4(prompt, file_path):
     from .providers.openai import OpenAiModel
 
@@ -27,7 +42,9 @@ def init_gpt4(prompt, file_path):
         os.getenv("LLM"),
         prompt
     )
-    return model_response._generate_response()
+    text = model_response._generate_response()
+    _record(model_response.usage, file_path)
+    return text
 
 
 def init_anthropic(prompt, file_path):
@@ -37,7 +54,9 @@ def init_anthropic(prompt, file_path):
         os.getenv("LLM"),
         prompt
     )
-    return model_response._generate_response()
+    text = model_response._generate_response()
+    _record(model_response.usage, file_path)
+    return text
 
 
 def init_gemini(prompt, file_path):
@@ -46,11 +65,7 @@ def init_gemini(prompt, file_path):
     model_response = GoogleModels(os.getenv("LLM"), prompt)
     _result = model_response._generate_response()
     text = extract_text(_result)
-    cost = model_response.token_cost(_result, os.getenv("LLM"))
-    # Instantiate LLMResolver so that update_costs gets self with cost_data and file_path initialized
-    resolver = LLMResolver()
-    cost['file_path'] = file_path
-    update_costs(resolver, os.getenv("LLM"), cost)
+    _record(model_response.usage, file_path)
 
     return text
 
@@ -61,11 +76,7 @@ def init_openroute(prompt, file_path):
     model_response = OpenRouterModels(os.getenv("LLM"), prompt)
     _result = model_response._generate_response()
     text = _result['choices'][0]['message']['content']
-    cost = model_response.token_cost(_result, os.getenv("LLM"))
-    # Instantiate LLMResolver so that update_costs gets self with cost_data and file_path initialized
-    resolver = LLMResolver()
-    cost['file_path'] = file_path
-    update_costs(resolver, os.getenv("LLM"), cost)
+    _record(model_response.usage, file_path)
     return text
 
 
@@ -77,12 +88,6 @@ def get_llm_response(prompt, _llm_type: LLMType):
         prompt_from_file = f.read()
 
     return _llm_type.get_model(prompt_from_file, file_prompt_path)
-
-
-COST_FIELDS = (
-    'prompt_tokens', 'completion_tokens', 'total_tokens',
-    'prompt_cost', 'completion_cost', 'total_cost',
-)
 
 
 def _cost_file_path():
@@ -97,7 +102,7 @@ def _cost_file_path():
 
 
 def _empty_costs():
-    return {field: 0 if field.endswith('tokens') else 0.0 for field in COST_FIELDS} | {'results': []}
+    return empty_usage() | {'results': []}
 
 
 def update_costs(resolver, model_name, new_cost_data):
@@ -119,7 +124,7 @@ def update_costs(resolver, model_name, new_cost_data):
 
             model_costs = cost_data.setdefault(model_name, _empty_costs())
             for field in COST_FIELDS:
-                model_costs[field] += new_cost_data[field]
+                model_costs[field] += new_cost_data.get(field, 0)
             model_costs['results'].append(new_cost_data)
 
             cost_file.seek(0)

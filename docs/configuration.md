@@ -58,6 +58,12 @@ Anything else is false.
 | `MAX_TOKEN` | `4096` | Output token cap; Anthropic clamps it to 8192 |
 | `LLM_TEMP` | `0` | Temperature; ignored by `gpt-5`/`gpt-6` and `o*` models |
 | `TIMEOUT` | `600` in code, `120` in `.env.example` | Per-request timeout, OpenAI only |
+| `LLM_PRICE_PROMPT` | *(table)* | Override the prompt rate, USD per million tokens |
+| `LLM_PRICE_COMPLETION` | *(table)* | Override the completion rate, USD per million tokens |
+
+The two price overrides exist because `llm/pricing.py` carries list prices
+that go stale. Set them when the built-in number is wrong or your model is not
+listed; an unlisted model still reports token counts, with cost left at 0.0.
 
 Empty strings are treated as unset for the numeric settings.
 
@@ -86,10 +92,13 @@ for every child, so the package is importable from a plain checkout without
 ```
 projects/<commit>/                          snapshot + jars (batch only)
 output/<model>/result_repair_<model>.json   results, keyed by breaking commit
+output/<model>/incomplete_<model>.json      cases that reached no verdict
 output/<model>/<commit>/checkpoint.sqlite   LangGraph checkpoint
 output/<model>/<commit>/patches/patchN/     prompts, responses, diffs, logs
 costs_<model>_<pipeline>.json               token/cost accounting (repo root)
 ```
+
+Read the first two with `update-workflow-report`.
 
 `<model>` is `LLM` with `/` replaced by `-`; the cost file replaces it with
 `_`. The CLI writes its patch folder into a temp workspace that is deleted when

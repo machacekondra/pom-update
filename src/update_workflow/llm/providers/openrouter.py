@@ -1,4 +1,5 @@
 import os
+import time
 from typing import Any
 
 import requests
@@ -6,12 +7,21 @@ import json
 
 from dotenv import load_dotenv
 
+from ..pricing import usage_for
+
+#: Unlike the OpenAI and Anthropic SDKs, a bare `requests` call retries
+#: nothing. A rate limit on one worker would end the whole repair attempt.
+MAX_ATTEMPTS = 3
+RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504}
+
 
 class OpenRouterModels:
     def __init__(self, model_name, prompt):
         self.model_name = model_name
         self.prompt = prompt
         self.include_reasoning = True
+        #: Token usage for the last call, or None if none was reported.
+        self.usage = None
 
         load_dotenv()
         self.provider = os.getenv("OPENROUTER_PROVIDER", None)
@@ -33,78 +43,46 @@ class OpenRouterModels:
             "provider": self.provider_args,
         }
 
-        response = requests.post(
-            url="https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {self.openrouter_api_key}",
-                # Shows in rankings on openrouter.ai.
-                "X-Title": "Update Workflow",
-            },
-            timeout=1000,
-            data=json.dumps(model_client),
-        )
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            response = requests.post(
+                url="https://openrouter.ai/api/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {self.openrouter_api_key}",
+                    # Shows in rankings on openrouter.ai.
+                    "X-Title": "Update Workflow",
+                },
+                timeout=1000,
+                data=json.dumps(model_client),
+            )
+            if response.status_code in RETRY_STATUS and attempt < MAX_ATTEMPTS:
+                # Honour Retry-After when the service sends one; otherwise
+                # back off exponentially from two seconds.
+                delay = response.headers.get("Retry-After")
+                try:
+                    pause = float(delay) if delay else 2.0 ** attempt
+                except ValueError:
+                    pause = 2.0 ** attempt
+                time.sleep(min(pause, 60.0))
+                continue
+            break
 
-        response = response.json()
+        payload = response.json()
 
-        if "error" in response:
-            raise Exception(response["error"])
+        if "error" in payload:
+            raise Exception(payload["error"])
 
-        return response
+        # No usage block means the call cannot be costed. Record nothing
+        # rather than a zeroed row, which would read as a free call.
+        if payload.get("usage"):
+            self.usage = self.token_cost(payload, self.model_name)
+        return payload
 
     @staticmethod
     def token_cost(response: Any, model_name: str):
-        # This is a placeholder for the actual cost calculation
-
-        __COST_PER_MILLION_TOKENS = {
-            "deepseek-v2.5": {
-                "prompt": 2,
-                "completion": 2,
-            },
-            "deepseek-v3": {
-                "prompt": 0.14,
-                "completion": 0.28,
-            },
-            "deepseek/deepseek-chat:free": {
-                "prompt": 0.14,
-                "completion": 0.28,
-            },
-            "deepseek/deepseek-chat": {
-                "prompt": 0.14,
-                "completion": 0.28,
-            },
-            "qwen/qwen2.5-32b-instruct": {
-                "prompt": 0.79,
-                "completion": 0.79,
-            },
-        }
-
-        usage = {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0,
-            "prompt_cost": 0.0,
-            "completion_cost": 0.0,
-            "total_cost": 0.0,
-        }
-
-        prompt_token_count = response["usage"]["prompt_tokens"]
-        completion_token_count = response["usage"]["completion_tokens"]
-
-        # Update token counts
-        usage["prompt_tokens"] += prompt_token_count
-        usage["completion_tokens"] += completion_token_count
-
-        # Token counts are always known; prices are only known for the models
-        # listed above. An unlisted model used to raise KeyError and kill the
-        # whole repair attempt, so report the tokens and leave cost at 0.0
-        # rather than crashing or inventing a rate.
-        rates = __COST_PER_MILLION_TOKENS.get(model_name)
-        if rates is not None:
-            usage["prompt_cost"] += rates["prompt"] * prompt_token_count / 1000000
-            usage["completion_cost"] += (
-                    rates["completion"] * completion_token_count / 1000000
-            )
-
-        usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
-        usage["total_cost"] = usage["prompt_cost"] + usage["completion_cost"]
-        return usage
+        """Cost record for one call, from the shared price table."""
+        usage = response.get("usage") or {}
+        return usage_for(
+            model_name,
+            usage.get("prompt_tokens", 0),
+            usage.get("completion_tokens", 0),
+        )

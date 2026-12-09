@@ -4,11 +4,16 @@ from typing import Any
 import os
 import anthropic
 
+from ..pricing import usage_for
+
 
 class AnthropicModel:
     def __init__(self, model_name: str, prompt) -> None:
         self.model_name = model_name
         self.prompt = prompt
+        #: Token usage for the last call, or None if the API did not report
+        #: any. Read by the client to write the cost file.
+        self.usage = None
 
         load_dotenv()
         # `or` rather than a getenv default: an unset *or empty* value both
@@ -29,6 +34,14 @@ class AnthropicModel:
         )
         if not completion:
             return result
+
+        usage = getattr(completion, "usage", None)
+        if usage is not None:
+            self.usage = usage_for(
+                self.model_name,
+                getattr(usage, "input_tokens", 0),
+                getattr(usage, "output_tokens", 0),
+            )
 
         # Join the text blocks rather than assuming content[0] is one. With
         # extended thinking the first block is a thinking block, and indexing

@@ -10,8 +10,12 @@ llm/invoke.py              runs the client as a child process
       |  python -m update_workflow.llm.client <prompt-file>
       v
 llm/client.py              LLMType -> init_* -> provider class; cost accounting
-      v
-llm/providers/{openai,anthropic,gemini,openrouter}.py
+      |                                              ^
+      v                                              |
+llm/providers/{openai,anthropic,gemini,openrouter}.py |
+      |  .usage                                       |
+      +-------------> llm/pricing.py -----------------+
+                      (token counts -> cost record)
 ```
 
 ## The subprocess boundary
@@ -76,7 +80,10 @@ text is dug out with `extract_text`.
 
 **OpenRouter** (`OpenRouterModels`) — a plain `requests` POST. `OPENROUTER_PROVIDER`
 pins the upstream provider with `allow_fallbacks: false`. An `error` key in the
-response body raises.
+response body raises. Unlike the OpenAI and Anthropic SDKs, which retry
+429/5xx twice internally, `requests` retries nothing — so this provider does
+its own: three attempts, honouring `Retry-After` when present and otherwise
+backing off exponentially from two seconds, capped at a minute.
 
 Empty-string handling is deliberate throughout: `int(os.getenv("MAX_TOKEN") or
 4096)` rather than `os.getenv("MAX_TOKEN", "4096")`, because an unset *or
@@ -84,16 +91,15 @@ empty* variable both used to reach `int()` and raise a bare `TypeError`.
 
 ## Cost accounting
 
-Only **Gemini and OpenRouter** record cost. The OpenAI and Anthropic paths
-return the response text without calling `update_costs`, so runs on those
-providers produce no cost file. This is a known gap, not a configuration
-problem.
+Every provider exposes the same `.usage` attribute after a call — a cost
+record built by `pricing.usage_for` — and `client._record` is the single place
+that writes it. A provider that could not report usage sets `None` and records
+nothing, rather than a zeroed row that would read as a free call.
 
-Where it does run, each call appends to
-`costs_<model>_<pipeline>.json` in the working directory (the repository root,
-since children run with `cwd=ROOT`). The path is computed on demand by
-`_cost_file_path` — computing it in the class body made importing the module
-raise `AttributeError` whenever `LLM` happened to be unset.
+Each call appends to `costs_<model>_<pipeline>.json` in the working directory
+(the repository root, since children run with `cwd=ROOT`). The path is computed
+on demand by `_cost_file_path` — computing it in the class body made importing
+the module raise `AttributeError` whenever `LLM` happened to be unset.
 
 Structure:
 
@@ -115,9 +121,34 @@ file is opened `a+` so it is created if absent without truncating one a
 concurrent worker is already writing.
 `tests/test_cost_tracking.py` covers this with real concurrent writers.
 
-Pricing tables are hard-coded per provider module. An **unlisted model reports
-its token counts with cost left at 0.0** rather than raising — an unknown model
-used to raise `KeyError` and kill the whole repair attempt.
+### Pricing
+
+`llm/pricing.py` holds one table for all four providers. Keys are matched as
+**prefixes, longest first**, so a dated or versioned release
+(`claude-3-5-sonnet-20241022`, `gpt-4o-mini-2024-07-18`) resolves to its
+family's rate, and `gpt-4o-mini` beats the shorter `gpt-4o` entry.
+
+Rates are list prices in USD per million tokens. They will go stale, so there
+are two escape hatches:
+
+- `LLM_PRICE_PROMPT` / `LLM_PRICE_COMPLETION` override the rate for whatever
+  model the run uses. A malformed value falls back to the table rather than
+  raising.
+- An **unlisted model reports its token counts with cost left at 0.0** rather
+  than raising — an unknown model used to raise `KeyError` and kill the whole
+  repair attempt. `update-workflow-report` distinguishes this from a genuinely
+  free run by printing `unpriced`.
+
+Google's >128k prompt tier is expressed as an `over_128k` entry and applied by
+`usage_for` automatically.
+
+### Why a streamed OpenAI call used to report nothing
+
+A streamed completion carries no usage unless the caller asks for it. The
+provider now sends `stream_options={"include_usage": True}` and reads the
+final chunk, which has usage and no choices. Endpoints that reject the option
+(OpenAI-compatible proxies) are retried once without it: losing the usage
+record is acceptable, losing the repair is not.
 
 ## Running the client directly
 
@@ -131,11 +162,13 @@ reproducing a single prompt from a patch folder.
 ## Adding a provider
 
 1. Write `llm/providers/<name>.py` with a class exposing `_generate_response()`
-   and, if you want cost tracking, a static `token_cost(response, model_name)`
-   returning the six `COST_FIELDS`.
+   that sets `self.usage` from `pricing.usage_for(model, prompt_tokens,
+   completion_tokens)`, or leaves it `None` when the API reports no usage.
 2. Add a member to `LLMType` and an `init_<name>` function in `client.py` that
-   imports the module lazily; register it in `LLMResolver.get_model`.
-3. Add the key variable to `PROVIDER_KEYS` in `cli/main.py` so
+   imports the module lazily, calls `_record(model.usage, file_path)`, and is
+   registered in `LLMResolver.get_model`.
+3. Add its models to `pricing.RATES`, or rely on the `LLM_PRICE_*` override.
+4. Add the key variable to `PROVIDER_KEYS` in `cli/main.py` so
    `update-workflow fix` can pre-flight it.
-4. Add the variable to `.env.example` and
+5. Add the variable to `.env.example` and
    [configuration.md](configuration.md).
