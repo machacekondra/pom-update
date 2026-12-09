@@ -59,19 +59,29 @@ exercises.
 
 ```
 output/<model>/<commit>/patches/patch1/
-  prompts/<File.java>_prompt.txt
-  responses/<File.java>_model_response.txt     raw model reply
-  responses/<File.java>_response.txt           extracted class
-  original/<File.java>                          source before
-  updated/<File.java>                           source after
-  diffs/<File.java>_diff.txt
+  prompts/<stem>_prompt.txt
+  responses/<stem>_model_response.txt     raw model reply
+  responses/<stem>_response.txt           extracted class
+  original/<stem>                          source before
+  updated/<stem>                           source after
+  diffs/<stem>_diff.txt
   files/prefix_Files.txt   files/postfix_Files.txt
-  errors/prefix/<File.java>.txt    errors/postfix/<File.java>.txt
-  output.log                                    the rebuild log
+  errors/prefix/<stem>.txt    errors/postfix/<stem>.txt
+  output.log                               the rebuild log
 ```
 
-Files are keyed by base name, so two same-named classes in different packages
-overwrite each other within one patch folder.
+`<stem>` is `patches.artifact_stem(error_path)`: the file's whole path with
+separators flattened to underscores, so
+`/project/src/main/java/demo/Client.java` becomes
+`project_src_main_java_demo_Client.java`.
+
+Artifacts used to be keyed on the **base name**, which meant two classes
+called `Client.java` in different packages overwrote each other's prompt,
+diff and stored errors — and the prefix/postfix error counts the benchmark
+reports were then computed from whichever one happened to be written last.
+Paths longer than 180 characters keep their tail and gain a short digest
+prefix, which stays within the filesystem's name limit without
+reintroducing the collision.
 
 ---
 

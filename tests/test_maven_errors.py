@@ -42,12 +42,52 @@ def test_store_errors_round_trips_to_the_batch_reader(tmp_path):
         "/demo/src/main/java/com/example/Client.java"
     ]
     stored = _read_stage_errors(patch_folder, "prefix")
-    assert set(stored) == {"Client.java.txt"}
+    # Keyed on the full path, not the base name -- see the collision test.
+    assert set(stored) == {"demo_src_main_java_com_example_Client.java.txt"}
     # Every stored line must carry the "<line>:<message>" shape the metrics
     # reader requires, or _error_line raises mid-batch.
-    for line in stored["Client.java.txt"]:
+    for line in stored["demo_src_main_java_com_example_Client.java.txt"]:
         head, separator, _ = line.partition(":")
         assert separator and head.isdigit()
+
+
+def test_same_named_classes_do_not_share_an_error_file(tmp_path):
+    """Two Client.java in different packages used to overwrite each other.
+
+    The survivor's error list was then counted for both files, so the
+    fixed/unfixed/new metrics the benchmark reports were wrong for any
+    project with a duplicated class name.
+    """
+    from update_workflow.benchmark.batch import _read_stage_errors
+
+    patch_folder = tmp_path / "patch1"
+    errors = {
+        "/demo/src/main/java/com/example/one/Client.java": [
+            {"clientLinePosition": "7", "errorMessage": "[ERROR] x:[7,1] first"}
+        ],
+        "/demo/src/main/java/com/example/two/Client.java": [
+            {"clientLinePosition": "9", "errorMessage": "[ERROR] x:[9,1] second"}
+        ],
+    }
+
+    store_errors(patch_folder, "prefix", errors)
+
+    stored = _read_stage_errors(patch_folder, "prefix")
+    assert len(stored) == 2
+    assert sum(len(lines) for lines in stored.values()) == 2
+
+
+def test_artifact_stem_stays_within_the_filename_limit(tmp_path):
+    """A deep path must not produce a name the filesystem rejects."""
+    from update_workflow.patches import MAX_STEM_LENGTH, artifact_stem
+
+    deep = "/" + "/".join(f"package{index}" for index in range(60)) + "/Client.java"
+    stem = artifact_stem(deep)
+
+    assert len(stem) <= MAX_STEM_LENGTH
+    assert stem.endswith("Client.java")
+    # Truncation must stay injective, or the collision comes back.
+    assert artifact_stem(deep.replace("package0", "packageX")) != stem
 
 
 def test_initialize_patch_folder_increments(tmp_path):

@@ -11,7 +11,7 @@ from ..builders import builder_for
 from ..git import commit_changes, new_branch
 from ..llm.invoke import request_model
 from ..maven import classify_log, parse_maven_errors, source_file
-from ..patches import store_errors
+from ..patches import artifact_stem, store_errors
 from ..process import run
 from ..prompts import extract_class, make_fix_you_prompt, make_prompt
 from ..spoon import extract_spoon_japicmp
@@ -59,7 +59,9 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
             prompt = make_fix_you_prompt(original, errors, pipeline, source_path.name)
         else:
             prompt = make_prompt(flags, original, errors, api_result)
-        file_stem = source_path.name
+        # Keyed on the full path, not the base name: two same-named classes
+        # in different packages must not overwrite each other's artifacts.
+        file_stem = artifact_stem(error_path)
         prompt_path = patch_folder / "prompts" / f"{file_stem}_prompt.txt"
         prompt_path.parent.mkdir(parents=True, exist_ok=True)
         prompt_path.write_text(prompt, encoding="utf-8")

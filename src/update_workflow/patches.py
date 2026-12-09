@@ -2,9 +2,36 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
+
+#: Keep artifact names clear of the 255-byte limit most filesystems impose,
+#: with room for the longest suffix we append (`_model_response.txt`).
+MAX_STEM_LENGTH = 180
+
+
+def artifact_stem(file_path: str | Path) -> str:
+    """A filesystem-safe name that is unique per *source path*.
+
+    Everything in a patch folder used to be keyed on the base name, so two
+    classes called `Client.java` in different packages overwrote each other's
+    prompt, diff and stored errors -- and the prefix/postfix error counts the
+    benchmark reports were computed from whichever one happened to be written
+    last. Keying on the whole path fixes the collision.
+
+        /project/src/main/java/demo/Client.java
+          -> project_src_main_java_demo_Client.java
+    """
+    parts = Path(str(file_path).replace("\\", "/").lstrip("/")).parts
+    stem = "_".join(parts) or "unnamed"
+    if len(stem) <= MAX_STEM_LENGTH:
+        return stem
+    # Keep the tail, which is the part a human reads, and make the truncation
+    # injective again with a digest of the full path.
+    digest = hashlib.sha1(stem.encode("utf-8")).hexdigest()[:12]
+    return f"{digest}_{stem[-(MAX_STEM_LENGTH - len(digest) - 1):]}"
 
 
 def initialize_patch_folder(state: dict[str, Any]) -> str:
@@ -34,7 +61,7 @@ def store_errors(patch_folder: Path, stage: str,
     error_dir = patch_folder / "errors" / stage
     error_dir.mkdir(parents=True, exist_ok=True)
     for file_path, file_errors in errors.items():
-        destination = error_dir / f"{Path(file_path).name}.txt"
+        destination = error_dir / f"{artifact_stem(file_path)}.txt"
         existing: set[str] = set()
         for error in file_errors:
             message = re.sub(r"\[ERROR\] .*?:\[\d+,\d+\] ", "", error.get("errorMessage", ""))
