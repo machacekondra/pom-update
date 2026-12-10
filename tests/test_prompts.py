@@ -10,7 +10,7 @@ the data and using it the same fact.
 from __future__ import annotations
 
 from update_workflow.prompts import (
-    PromptContext, api_change_lines, build_prompt,
+    PromptContext, SourceFile, api_change_lines, build_prompt,
 )
 
 SOURCE = "public class Client { void run() { Helper.removedMethod(); } }"
@@ -24,8 +24,22 @@ ERRORS = [{
 API_HEADER = "The new library version includes these changes:"
 
 
+CALLER = "public class Caller { void go() { new Client().run(); } }"
+
+CALLER_ERRORS = [{
+    "errorMessage": "[ERROR] Caller.java:[1,40] cannot find symbol",
+    "additionalInfo": "  symbol: method run()",
+    "clientLinePosition": "1",
+}]
+
+
+def one_file() -> SourceFile:
+    return SourceFile(
+        path="src/main/java/com/example/Client.java", source=SOURCE, errors=ERRORS)
+
+
 def context(**overrides) -> PromptContext:
-    return PromptContext(**({"source": SOURCE, "errors": ERRORS} | overrides))
+    return PromptContext(**({"files": [one_file()]} | overrides))
 
 
 def test_no_api_information_means_no_api_section():
@@ -71,3 +85,56 @@ def test_api_change_lines_dedupes_and_names_the_construct():
 
 def test_api_change_lines_is_empty_when_the_helper_found_nothing():
     assert api_change_lines([{"errorMessage": "x"}]) == ()
+
+
+class TestTheWholeFailingSet:
+    """The prompt carries every failing file, not one.
+
+    A breaking dependency update does not respect file boundaries: the method
+    an interface declares and every implementor of it move together. Repairing
+    each file in its own call meant neither call could see the other's work.
+    """
+
+    def several(self, **overrides) -> PromptContext:
+        return PromptContext(**({"files": [
+            one_file(),
+            SourceFile(path="src/main/java/com/example/Caller.java",
+                       source=CALLER, errors=CALLER_ERRORS),
+        ]} | overrides))
+
+    def test_every_file_appears_with_its_path_source_and_errors(self):
+        prompt = build_prompt(self.several())
+
+        for path, source, error in (
+            ("src/main/java/com/example/Client.java", SOURCE, "method removedMethod()"),
+            ("src/main/java/com/example/Caller.java", CALLER, "method run()"),
+        ):
+            assert f"File: {path}" in prompt
+            assert source in prompt
+            assert error in prompt
+
+    def test_the_errors_are_attributed_to_the_file_they_came_from(self):
+        """Otherwise one pool of errors leaves the model to guess the owner."""
+        prompt = build_prompt(self.several())
+
+        client = prompt.index("src/main/java/com/example/Client.java")
+        caller = prompt.index("File: src/main/java/com/example/Caller.java")
+        assert client < prompt.index("method removedMethod()") < caller
+
+    def test_the_files_are_said_to_belong_together(self):
+        prompt = build_prompt(self.several())
+
+        assert "must end up consistent with each other" in prompt
+        assert "update every caller shown above to match" in prompt
+
+    def test_a_single_file_is_not_described_as_a_set(self):
+        prompt = build_prompt(context())
+
+        assert "must end up consistent with each other" not in prompt
+        assert "Change only the provided client class." in prompt
+
+    def test_the_edit_format_asks_for_a_path_per_block(self):
+        prompt = build_prompt(self.several())
+
+        assert "starts with the path of the file it" in prompt
+        assert "repeat the path" in prompt

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +14,10 @@ from ..llm.invoke import request_model
 from ..maven import classify_log, parse_maven_errors, source_file
 from ..patches import artifact_stem, store_errors
 from ..process import run
-from ..edits import apply_edits, looks_elided, parse_edits
+from ..edits import apply_to_files, looks_elided, parse_edits
 from ..prompts import (
-    PromptContext, api_change_lines, build_prompt, extract_class, retry_prompt,
+    PromptContext, SourceFile, api_change_lines, build_prompt, extract_class,
+    retry_prompt,
 )
 from ..spoon import extract_spoon_japicmp
 from ._common import prepare
@@ -59,45 +61,115 @@ def _ask(prompt: str, patch_folder: Path, stem: str) -> str:
     return response
 
 
-def _edited_source(original: str, prompt: str, patch_folder: Path,
-                   file_stem: str) -> str | None:
-    """The file with the model's edits applied, or None if it gave us nothing.
+@dataclass(frozen=True)
+class _Failing(SourceFile):
+    """A failing file, plus where it really lives on disk."""
+
+    absolute: str = ""
+
+
+def _failing_files(project: Path, error_map: dict[str, list[dict[str, Any]]]) -> dict[str, _Failing]:
+    """The files Maven complained about, keyed by the path it used.
+
+    The Maven path is the key throughout -- it is what the patch artifacts
+    and the harness's error metrics are already keyed on -- while `absolute`
+    is where the bytes are.
+    """
+    failing: dict[str, _Failing] = {}
+    for error_path, errors in error_map.items():
+        if not errors:
+            continue
+        source_path = source_file(project, error_path)
+        if not source_path.is_file():
+            raise FileNotFoundError(
+                f"Could not find source file for Maven error {error_path}: {source_path}")
+        try:
+            relative = source_path.resolve().relative_to(project.resolve()).as_posix()
+        except ValueError:
+            relative = source_path.name
+        failing[error_path] = _Failing(
+            path=relative,
+            source=source_path.read_text(encoding="utf-8", errors="replace"),
+            errors=errors,
+            absolute=str(source_path),
+        )
+    return failing
+
+
+def _resolver(offered: dict[str, _Failing]):
+    """Map a path the model wrote back onto one of the files we gave it.
+
+    Only those files. A model asked to repair three classes must not be able
+    to name a fourth and have us write to it -- a path it invents, or one
+    that climbs out of the project entirely.
+    """
+    by_relative = {item.path: key for key, item in offered.items()}
+    by_name = {}
+    for key, item in offered.items():
+        by_name.setdefault(Path(item.path).name, []).append(key)
+
+    def resolve(written: str) -> str | None:
+        cleaned = written.strip().strip("`").replace("\\", "/").lstrip("/")
+        if cleaned in by_relative:
+            return by_relative[cleaned]
+        # A model often shortens or lengthens the path it was shown; accept a
+        # suffix match, and a bare file name when it is unambiguous.
+        matches = [key for relative, key in by_relative.items()
+                   if relative.endswith(cleaned) or cleaned.endswith(relative)]
+        if len(matches) == 1:
+            return matches[0]
+        candidates = by_name.get(Path(cleaned).name, [])
+        return candidates[0] if len(candidates) == 1 else None
+
+    return resolve
+
+
+def _edited_sources(offered: dict[str, _Failing], prompt: str,
+                    patch_folder: Path) -> dict[str, str] | None:
+    """Every file the model changed, keyed as `offered` is. None if it gave
+    us nothing usable.
 
     Search/replace first. A model that answers with a whole class anyway is
-    still accepted -- unless it elided the middle, which is the failure the
-    edit format exists to prevent and which must not be written to disk.
+    still accepted when exactly one file was in play -- unless it elided the
+    middle, which is the failure the edit format exists to prevent and which
+    must not be written to disk.
     """
-    prompt_so_far, stem = prompt, file_stem
+    sources = {key: item.source for key, item in offered.items()}
+    resolve = _resolver(offered)
+    prompt_so_far, stem = prompt, "repair"
     for attempt in range(MAX_EDIT_RETRIES + 1):
         response = _ask(prompt_so_far, patch_folder, stem)
         edits = parse_edits(response)
 
         if not edits:
+            if len(offered) != 1:
+                LOG.warning("No edits in the reply for %d files", len(offered))
+                return None
+            only = next(iter(offered))
             whole = extract_class(response)
             if whole is None:
-                LOG.warning("No edits and no class in the reply for %s", file_stem)
+                LOG.warning("No edits and no class in the reply for %s", only)
                 return None
             if looks_elided(whole):
                 # Writing this would truncate the file and the build would
                 # fail -- recorded as a repair the model could not make,
                 # when in fact we corrupted the source ourselves.
-                LOG.warning("Discarding an elided whole-file reply for %s", file_stem)
+                LOG.warning("Discarding an elided whole-file reply for %s", only)
                 return None
-            return whole
+            return {only: whole}
 
-        updated, rejected = apply_edits(original, edits)
+        changed, rejected = apply_to_files(sources, edits, resolve)
         if not rejected:
-            return updated
+            return changed or None
         if attempt == MAX_EDIT_RETRIES:
-            # Some edits may have applied. Keep them only if they changed
-            # something; a partially applied patch still has to compile, and
-            # the rebuild is what decides that.
-            LOG.warning("%d of %d edits would not apply to %s; keeping the rest",
-                        len(rejected), len(edits), file_stem)
-            return updated if updated != original else None
-        LOG.info("Retrying %s: %d edit(s) did not match", file_stem, len(rejected))
+            # Some edits applied. Keep them: a partially applied patch set
+            # still has to compile, and the rebuild is what decides that.
+            LOG.warning("%d of %d edits would not apply; keeping the rest",
+                        len(rejected), len(edits))
+            return changed or None
+        LOG.info("Retrying: %d of %d edit(s) did not match", len(rejected), len(edits))
         prompt_so_far = retry_prompt(prompt_so_far, rejected)
-        stem = f"{file_stem}_retry{attempt + 1}"
+        stem = f"repair_retry{attempt + 1}"
     return None
 
 
@@ -126,48 +198,51 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
     store_errors(patch_folder, "prefix", error_map)
 
-    # Collected, not applied, until every file has been through the model.
-    # Writing as we went meant an abort part way down the list -- a response
-    # with no code block, a file with no API change -- left the earlier files
-    # patched on disk under a category that says nothing was repaired, and
-    # those edits were never built or committed.
-    patched: list[tuple[Path, Path]] = []
-    for error_path, errors in error_map.items():
-        if not errors:
-            continue
-        source_path = source_file(project, error_path)
-        if not source_path.is_file():
-            raise FileNotFoundError(f"Could not find source file for Maven error {error_path}: {source_path}")
+    # The whole failing set goes to the model in one call. One call per file
+    # meant the call fixing an interface could not see the call fixing its
+    # implementors, and the two patches were free to contradict each other --
+    # which the single rebuild afterwards would then report as a failure of
+    # the repair rather than of the way it was split up.
+    offered = _failing_files(project, error_map)
+    if not offered:
+        return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
 
-        original = source_path.read_text(encoding="utf-8", errors="replace")
-        prompt = build_prompt(PromptContext(
-            source=original,
-            errors=errors,
-            # Present only when the analysis ran and found something, so the
-            # prompt cannot advertise an empty list.
-            api_changes=api_change_lines(errors) if api_result else None,
-        ))
+    all_errors = [error for item in offered.values() for error in item.errors]
+    prompt = build_prompt(PromptContext(
+        files=list(offered.values()),
+        # Present only when the analysis ran and found something, so the
+        # prompt cannot advertise an empty list.
+        api_changes=api_change_lines(all_errors) if api_result else None,
+    ))
+    edited = _edited_sources(offered, prompt, patch_folder)
+    if edited is None:
+        return {"failureCategory": "ERROR_MODEL_RESPONSE", "previousFailureCategory": previous_category}
+
+    # Collected, not applied, until the whole reply has been processed. A
+    # half-written patch set that is never built or committed is worse than
+    # none: it leaves the tree in a state no category describes.
+    patched: list[tuple[Path, Path]] = []
+    for error_path, updated_content in edited.items():
+        item = offered[error_path]
         # Keyed on the full path, not the base name: two same-named classes
         # in different packages must not overwrite each other's artifacts.
         file_stem = artifact_stem(error_path)
-        updated_content = _edited_source(original, prompt, patch_folder, file_stem)
-        if updated_content is None:
-            return {"failureCategory": "ERROR_MODEL_RESPONSE", "previousFailureCategory": previous_category}
-        response_path = patch_folder / "responses" / f"{file_stem}_model_response.txt"
-        (response_path.parent / f"{file_stem}_response.txt").write_text(updated_content, encoding="utf-8")
+        response_path = patch_folder / "responses" / f"{file_stem}_response.txt"
+        response_path.parent.mkdir(parents=True, exist_ok=True)
+        response_path.write_text(updated_content, encoding="utf-8")
 
         updated_path = patch_folder / "updated" / file_stem
         original_path = patch_folder / "original" / file_stem
         updated_path.parent.mkdir(parents=True, exist_ok=True)
         original_path.parent.mkdir(parents=True, exist_ok=True)
         updated_path.write_text(updated_content, encoding="utf-8")
-        original_path.write_text(original, encoding="utf-8")
+        original_path.write_text(item.source, encoding="utf-8")
         diff_path = patch_folder / "diffs" / f"{file_stem}_diff.txt"
         diff_path.parent.mkdir(parents=True, exist_ok=True)
         diff = run(["diff", "-w", "-t", str(original_path), str(updated_path)], check=False)
         diff_path.write_text(diff.stdout, encoding="utf-8")
         if diff.stdout:
-            patched.append((updated_path, source_path))
+            patched.append((updated_path, Path(item.absolute)))
 
     if not patched:
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}

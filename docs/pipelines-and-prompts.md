@@ -20,9 +20,24 @@ criteria, constraints, and how the workflow verifies the result by rebuilding.
 
 | Field | |
 | --- | --- |
-| `source` | the whole failing class |
-| `errors` | what Maven said about it, from `parse_maven_errors` or the Java helper |
+| `files` | every failing file: its `path`, its whole `source`, and the `errors` Maven reported in it (from `parse_maven_errors` or the Java helper) |
 | `api_changes` | the API lines when the Spoon/japicmp analysis produced some, else `None` |
+
+`files` is the **whole failing set**, not one file. A breaking dependency
+update does not respect file boundaries — rename the method an interface
+declares and every implementor of it has to move too — but the repair used to
+make one independent model call per failing file. The call fixing the
+interface could not see the call fixing the implementors, and nothing stopped
+the two patches from contradicting each other. The single rebuild afterwards
+then reported that as a failure of the repair rather than of the way it had
+been split up. Now one call sees all of them, and the prompt says so:
+
+> The following client files fail to compile. They are part of one project and
+> must end up consistent with each other.
+
+Each file is introduced by `File: <path>` and followed by its own errors, so
+the model is not left to work out which error belongs to which file. The
+single-file wording is kept for the single-file case.
 
 `api_changes` is the whole of what used to be the `api_diff` flag. The flag
 and the `api_result` passed beside it could disagree, and when they did the
@@ -60,39 +75,51 @@ You are specialized in breaking dependency updates, …
 To solve the failure you can only work on the client code.
 
 Goal:
-Repair this client class so it works with the updated dependency and resolves
-the reported build errors.
+Repair these client files so they work with the updated dependency and resolve
+the reported build errors. They are compiled together: a change to one must be
+matched by its callers in the others.
 
 Success criteria:
-- Complete, compilable class that addresses the errors
-- Uses listed API changes when available
-- Preserves intended behavior, without unrelated changes
+- Resolve the reported errors against the updated dependency.
+- Use the listed API changes when available; …
+- Preserve the code's intended behavior and avoid unrelated changes.
 
 Constraints:
-- Change only the provided client class
-- Keep method signatures unchanged
-- Do not omit code or use placeholders
+- Change only the client files given above. You may edit any of them.
+- When you change a signature, update every caller shown above to match.
+- Keep public method signatures unchanged unless the dependency forces a change.
+- Remove @Override only when the method no longer overrides …
+- Update imports when required.
 
 Verification:
-The workflow rebuilds the project after applying the class.
+The repair workflow will rebuild the project after applying your edits. …
 
-the following client code fails:
+The following client files fail to compile. They are part of one project and
+must end up consistent with each other.
+
+File: src/main/java/com/example/Client.java
 ```java
 <the whole source file>
 ```
-
-with the following error information:
+Errors reported in src/main/java/com/example/Client.java:
 <errorMessage>
 <additionalInfo>
+
+File: src/main/java/com/example/Caller.java
 …
+
 [only when api_changes is non-empty:
- The error is caused by a change in the API of the dependency.
+ The errors are caused by a change in the API of the dependency.
  The new library version includes these changes:
  Method foo(int) has been REMOVED in the new version of the dependency.
  …]
 
-Output only the complete fixed class in a fenced java code block.
+<the edit format below>
 ````
+
+The Goal and Constraints sentences shown here are the several-files wording;
+a single failing file gets the singular form and no "update every caller"
+line.
 
 Repeated error messages are collapsed only when API changes are present,
 where the same error is reported once per changed element.
@@ -103,12 +130,17 @@ Search/replace blocks, the format [aider](https://github.com/Aider-AI/aider)
 uses (Apache-2.0; the mechanism was reimplemented here, not vendored):
 
 ```
+src/main/java/com/example/Client.java
 <<<<<<< SEARCH
 lines copied exactly from the file
 =======
 what they should become
 >>>>>>> REPLACE
 ```
+
+The path line above the block says which of the offered files the edit applies
+to. A run of blocks without one continues the file last named, which is how
+models tend to write several edits to the same class.
 
 The repair used to ask for the whole class and write whatever came back over
 the source. That is the most expensive thing a model can return, and it fails
@@ -128,11 +160,18 @@ The prompt's "do not omit unchanged code" was the only thing in the way.
   reliably than leading whitespace.
 - Blocks are applied in order against the file as it stands, so two edits may
   touch the same region in sequence.
+- A path naming a file that was **not** offered — one the model invented, or
+  one that climbs out of the project — is rejected. A model asked to repair
+  three classes must not be able to name a fourth and have us write to it.
+  `_resolver` in `repairs/compilation.py` accepts an exact match, an
+  unambiguous suffix, or an unambiguous bare file name, and nothing else.
 
 A model that replies with a whole class anyway is still accepted, by
-`extract_class` below -- **unless** the reply looks elided, in which case it
-is discarded. Writing it would corrupt the file, and a corrupted file is
-worse than no repair.
+`extract_class` below, **when exactly one file was in play** — with several,
+there is no way to tell which one it means, so it is refused rather than
+guessed at. It is also discarded if the reply looks elided, whatever the
+count: writing it would corrupt the file, and a corrupted file is worse than
+no repair.
 
 ## Extracting the patch
 

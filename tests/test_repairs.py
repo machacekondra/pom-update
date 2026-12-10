@@ -182,8 +182,10 @@ def test_artifacts_are_written_for_inspection(case, stub):
     compilation.repair_compilation(state)
 
     stem = "project_src_main_java_com_example_Client.java"
-    assert (patch_folder / "prompts" / f"{stem}_prompt.txt").is_file()
-    assert (patch_folder / "responses" / f"{stem}_model_response.txt").is_file()
+    # One prompt for the whole failing set; the rest stay per file.
+    assert (patch_folder / "prompts" / "repair_prompt.txt").is_file()
+    assert (patch_folder / "responses" / "repair_model_response.txt").is_file()
+    assert (patch_folder / "responses" / f"{stem}_response.txt").is_file()
     assert (patch_folder / "original" / stem).read_text(encoding="utf-8") == SOURCE
     assert "renamedMethod" in (patch_folder / "updated" / stem).read_text(encoding="utf-8")
     # Both snapshots are needed for the benchmark's error metrics.
@@ -192,7 +194,12 @@ def test_artifacts_are_written_for_inspection(case, stub):
 
 
 def test_same_named_classes_keep_separate_artifacts(tmp_path, case, stub):
-    """Two Client.java in different packages must not share a prompt or diff."""
+    """Two Client.java in different packages must not share a diff.
+
+    The prompt is now shared -- the whole failing set goes to the model at
+    once -- but everything keyed per file still has to stay apart, because
+    the harness computes its error metrics from those.
+    """
     state, project, patch_folder = case
     _write_source(project, "com/example/other", "Client.java", SOURCE)
     Path(state["logFilePath"]).write_text(
@@ -200,16 +207,18 @@ def test_same_named_classes_keep_separate_artifacts(tmp_path, case, stub):
         + "[ERROR] /project/src/main/java/com/example/other/Client.java:[5,15] cannot find symbol\n",
         encoding="utf-8",
     )
-    stub["set_model"](f"```java\n{PATCHED}```")
+    stub["set_model"](
+        "src/main/java/com/example/Client.java\n" + SEARCH_REPLACE + "\n\n"
+        "src/main/java/com/example/other/Client.java\n" + SEARCH_REPLACE)
 
     compilation.repair_compilation(state)
 
-    prompts = sorted(path.name for path in (patch_folder / "prompts").iterdir())
-    assert prompts == [
-        "project_src_main_java_com_example_Client.java_prompt.txt",
-        "project_src_main_java_com_example_other_Client.java_prompt.txt",
-    ]
-    assert len(stub["prompts"]) == 2
+    for folder in ("diffs", "updated", "original"):
+        names = sorted(path.name for path in (patch_folder / folder).iterdir())
+        assert len(names) == 2, (folder, names)
+        assert any("com_example_other" in name for name in names), (folder, names)
+    # One call for the set, not one per file.
+    assert len(stub["prompts"]) == 1
 
 
 def test_the_repair_commits_on_its_own_branch(case, stub):
@@ -275,7 +284,9 @@ def test_every_patched_file_is_written_once_the_whole_set_succeeds(case, stub):
         + "[ERROR] /project/src/main/java/com/example/other/Client.java:[5,15] cannot find symbol\n",
         encoding="utf-8",
     )
-    stub["set_model"](f"```java\n{PATCHED}```")
+    stub["set_model"](
+        "src/main/java/com/example/Client.java\n" + SEARCH_REPLACE + "\n\n"
+        "src/main/java/com/example/other/Client.java\n" + SEARCH_REPLACE)
 
     delta = compilation.repair_compilation(state)
 
@@ -454,3 +465,85 @@ class TestSearchReplaceEdits:
 
         names = sorted(path.name for path in (patch_folder / "prompts").iterdir())
         assert any("_retry1_prompt.txt" in name for name in names), names
+
+
+class TestRepairingSeveralFilesAtOnce:
+    """The failing set goes to the model in one call.
+
+    One call per file meant the call fixing an interface could not see the
+    call fixing its implementors, and nothing stopped the two patches from
+    contradicting each other -- which the single rebuild afterwards then
+    reported as a failure of the repair rather than of how it was split.
+    """
+
+    @pytest.fixture
+    def two_files(self, case):
+        state, project, patch_folder = case
+        _write_source(project, "com/example/other", "Caller.java", SOURCE)
+        Path(state["logFilePath"]).write_text(
+            FAILING_LOG
+            + "[ERROR] /project/src/main/java/com/example/other/Caller.java:[5,15] cannot find symbol\n",
+            encoding="utf-8",
+        )
+        return state, project, patch_folder
+
+    def test_both_files_are_in_one_prompt(self, two_files, stub):
+        state, _, _ = two_files
+        stub["set_model"]("src/main/java/com/example/Client.java\n" + SEARCH_REPLACE)
+
+        compilation.repair_compilation(state)
+
+        assert len(stub["prompts"]) == 1
+        prompt = stub["prompts"][0]
+        assert "com/example/Client.java" in prompt
+        assert "com/example/other/Caller.java" in prompt
+        assert "must end up consistent with each other" in prompt
+
+    def test_edits_are_routed_to_the_file_each_names(self, two_files, stub):
+        state, project, _ = two_files
+        stub["set_model"](
+            "src/main/java/com/example/other/Caller.java\n" + SEARCH_REPLACE)
+
+        compilation.repair_compilation(state)
+
+        assert "renamedMethod" in (
+            project / "src/main/java/com/example/other/Caller.java").read_text()
+        # The file the model did not name is untouched.
+        assert "removedMethod" in (
+            project / "src/main/java/com/example/Client.java").read_text()
+
+    def test_a_run_of_blocks_continues_the_last_named_file(self, two_files, stub):
+        state, project, _ = two_files
+        stub["set_model"](
+            "src/main/java/com/example/other/Caller.java\n"
+            + SEARCH_REPLACE + "\n\n"
+            + "<<<<<<< SEARCH\npublic class Client {\n=======\npublic class Caller {\n>>>>>>> REPLACE")
+
+        compilation.repair_compilation(state)
+
+        caller = (project / "src/main/java/com/example/other/Caller.java").read_text()
+        assert "renamedMethod" in caller
+        assert "public class Caller {" in caller
+
+    def test_a_path_we_did_not_offer_is_refused(self, two_files, stub):
+        """A model must not be able to name a file and have us write to it."""
+        state, project, _ = two_files
+        outside = project.parent / "Outside.java"
+        outside.write_text(SOURCE, encoding="utf-8")
+        stub["set_model"]("../Outside.java\n" + SEARCH_REPLACE)
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "ERROR_MODEL_RESPONSE"
+        assert outside.read_text(encoding="utf-8") == SOURCE
+
+    def test_a_whole_class_reply_is_ambiguous_with_several_files(self, two_files, stub):
+        """Which of the two is it? Refuse rather than guess."""
+        state, project, _ = two_files
+        stub["set_model"](f"```java\n{PATCHED}```")
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "ERROR_MODEL_RESPONSE"
+        assert "removedMethod" in (
+            project / "src/main/java/com/example/Client.java").read_text()

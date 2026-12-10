@@ -26,14 +26,20 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable
 
 SEARCH_MARKER = "<<<<<<< SEARCH"
 DIVIDER_MARKER = "======="
 REPLACE_MARKER = ">>>>>>> REPLACE"
 
-#: The markers, tolerating a stray fence or a path line between blocks.
+#: A block, with the file it applies to on a line above it. The path is
+#: optional so a single-file reply still parses; everything between the path
+#: and the marker (a fence, a blank line) is skipped.
 BLOCK = re.compile(
-    r"^<{5,9} SEARCH[^\n]*\n(.*?)^={5,9}[^\n]*\n(.*?)^>{5,9} REPLACE[^\n]*$",
+    r"(?:^(?P<path>[^\s<>=`][^\n<>=]*?\.java)[ \t]*\n(?:[^\n]*\n)??)?"
+    r"^<{5,9} SEARCH[^\n]*\n(?P<search>.*?)"
+    r"^={5,9}[^\n]*\n(?P<replace>.*?)"
+    r"^>{5,9} REPLACE[^\n]*$",
     re.DOTALL | re.MULTILINE,
 )
 
@@ -50,6 +56,9 @@ ELISION = re.compile(
 class Edit:
     search: str
     replace: str
+    #: The file the model said this belongs to, as it wrote it. None when the
+    #: reply carried no path, which is the single-file case.
+    path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -61,11 +70,23 @@ class Rejected:
 
 
 def parse_edits(response: str) -> list[Edit]:
-    """Every search/replace block in the reply, in order."""
-    return [
-        Edit(search=match.group(1), replace=match.group(2))
-        for match in BLOCK.finditer(response)
-    ]
+    """Every search/replace block in the reply, in order.
+
+    A block carries the path written above it. Once a path has been seen,
+    later blocks without one are taken to continue the same file, which is
+    how models tend to write a run of edits to one class.
+    """
+    edits: list[Edit] = []
+    current: str | None = None
+    for match in BLOCK.finditer(response):
+        if match.group("path"):
+            current = match.group("path").strip()
+        edits.append(Edit(
+            search=match.group("search"),
+            replace=match.group("replace"),
+            path=current,
+        ))
+    return edits
 
 
 def looks_elided(text: str) -> bool:
@@ -125,12 +146,53 @@ def apply_edits(content: str, edits: list[Edit]) -> tuple[str, list[Rejected]]:
     return content, rejected
 
 
+def apply_to_files(sources: dict[str, str], edits: list[Edit],
+                   resolve: Callable[[str], str | None]) -> tuple[dict[str, str], list[Rejected]]:
+    """Apply edits across several files at once.
+
+    `sources` maps a key -- whatever the caller uses to identify a file -- to
+    its current text. `resolve` turns the path the model wrote into one of
+    those keys, or None if it names nothing we offered it. Returns only the
+    files that actually changed.
+
+    A breaking dependency update does not respect file boundaries: renaming
+    the method an interface declares means editing the implementors too. The
+    repair used to run one independent model call per failing file, so the
+    call fixing a signature could not see the call fixing its callers, and
+    the two were free to contradict each other.
+    """
+    only = next(iter(sources)) if len(sources) == 1 else None
+    grouped: dict[str, list[Edit]] = {}
+    rejected: list[Rejected] = []
+    for edit in edits:
+        # With a single file in play an unlabelled block is unambiguous.
+        key = only if edit.path is None else resolve(edit.path)
+        if key is None:
+            rejected.append(Rejected(
+                edit,
+                f"{edit.path!r} is not one of the files you were given"
+                if edit.path else
+                "the edit did not say which file it applies to",
+            ))
+            continue
+        grouped.setdefault(key, []).append(edit)
+
+    changed: dict[str, str] = {}
+    for key, file_edits in grouped.items():
+        updated, failures = apply_edits(sources[key], file_edits)
+        rejected.extend(failures)
+        if updated != sources[key]:
+            changed[key] = updated
+    return changed, rejected
+
+
 def describe(rejected: list[Rejected]) -> str:
     """The rejections, phrased for the model that produced them."""
     parts = []
     for failure in rejected:
         parts.append(
-            f"This edit was not applied because {failure.reason}:\n"
+            f"This edit to {failure.edit.path or 'the file'} was not applied "
+            f"because {failure.reason}:\n"
             f"{SEARCH_MARKER}\n{failure.edit.search.strip(chr(10))}\n"
             f"{DIVIDER_MARKER}\n{failure.edit.replace.strip(chr(10))}\n"
             f"{REPLACE_MARKER}"

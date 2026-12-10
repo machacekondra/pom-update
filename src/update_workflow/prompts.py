@@ -48,6 +48,15 @@ def _api_change_type(api_type: str) -> str:
 
 
 @dataclass(frozen=True)
+class SourceFile:
+    """One failing file: where it is, what it holds, what Maven said."""
+
+    path: str
+    source: str
+    errors: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class PromptContext:
     """Everything any prompt is built from.
 
@@ -58,10 +67,14 @@ class PromptContext:
     `api_result` that could be None independently of it, and the combination
     emitted "The new library version includes these changes:" followed by
     nothing at all.
+
+    `files` is the whole failing set, not one file. A breaking dependency
+    update does not respect file boundaries -- the method an interface
+    declares and every implementor of it move together -- and repairing each
+    file in its own model call meant neither call could see the other's work.
     """
 
-    source: str
-    errors: list[dict[str, Any]] = field(default_factory=list)
+    files: list[SourceFile]
     api_changes: tuple[str, ...] | None = None
 
 
@@ -87,54 +100,86 @@ def api_change_lines(errors: list[dict[str, Any]]) -> tuple[str, ...]:
     return tuple(lines)
 
 
-def build_prompt(context: PromptContext) -> str:
-    """The repair prompt. Richer when API changes are available."""
-    source, errors = context.source, context.errors
-    api_changes = context.api_changes
-    header = (
-        "Act as an Automatic Program Repair (APR) tool, reply only with code, without explanation.\n"
-        "You are specialized in breaking dependency updates, in which the failure is caused by an external dependency.\n"
-        "To solve the failure you can only work on the client code."
-    )
-    source_block = f"the following client code fails:\n```java\n{source}\n```"
-
-    error_lines: list[str] = []
-    seen_errors: set[str] = set()
+def _error_lines(errors: list[dict[str, Any]], collapse: bool) -> list[str]:
+    lines: list[str] = []
+    seen: set[str] = set()
     for error in errors:
         message = str(error.get("errorMessage") or "")
         additional = str(error.get("additionalInfo") or "")
         # Repeated messages are collapsed only alongside an API diff, where
         # the same error is reported once per changed element. Kept as it
         # was: changing it would move every baseline number.
-        if api_changes is None or message not in seen_errors:
-            error_lines.append(f"{message}\n{additional}")
-            seen_errors.add(message)
-    error_block = "with the following error information:\n" + "\n".join(error_lines)
+        if not collapse or message not in seen:
+            lines.append(f"{message}\n{additional}")
+            seen.add(message)
+    return lines
+
+
+def build_prompt(context: PromptContext) -> str:
+    """The repair prompt, over the whole failing set."""
+    api_changes = context.api_changes
+    header = (
+        "Act as an Automatic Program Repair (APR) tool, reply only with code, without explanation.\n"
+        "You are specialized in breaking dependency updates, in which the failure is caused by an external dependency.\n"
+        "To solve the failure you can only work on the client code."
+    )
+
+    several = len(context.files) > 1
+    blocks: list[str] = []
+    for item in context.files:
+        errors = "\n".join(_error_lines(item.errors, collapse=api_changes is not None))
+        blocks.append(
+            f"File: {item.path}\n"
+            f"```java\n{item.source}\n```\n"
+            f"Errors reported in {item.path}:\n{errors}"
+        )
+    lead = ("The following client files fail to compile. They are part of one "
+            "project and must end up consistent with each other.\n\n"
+            if several else "The following client code fails:\n\n")
+    source_block = lead + "\n\n".join(blocks)
+
+    api_block = ""
     # Only when there is something to list. The header used to be emitted on
     # the flag alone, so an empty result promised the model a list of changes
     # and then gave it nothing.
     if api_changes:
-        error_block += (
-            "\nThe error is caused by a change in the API of the dependency. The new library version includes these changes:\n"
+        api_block = (
+            "\n\nThe errors are caused by a change in the API of the dependency. "
+            "The new library version includes these changes:\n"
             + "\n".join(api_changes)
         )
+
+    goal = (
+        "Repair these client files so they work with the updated dependency and "
+        "resolve the reported build errors. They are compiled together: a change "
+        "to one must be matched by its callers in the others."
+        if several else
+        "Repair this client class so it works with the updated dependency and "
+        "resolves the reported build errors."
+    )
+    scope = (
+        "- Change only the client files given above. You may edit any of them.\n"
+        "- When you change a signature, update every caller shown above to match.\n"
+        if several else
+        "- Change only the provided client class.\n"
+    )
 
     prompt = (
         f"{header}\n\n"
         "Goal:\n"
-        "Repair this client class so it works with the updated dependency and resolves the reported build errors.\n\n"
+        f"{goal}\n\n"
         "Success criteria:\n"
         "- Resolve the reported errors against the updated dependency.\n"
         "- Use the listed API changes when available; do not rely on APIs removed from the updated dependency.\n"
-        "- Preserve the class's intended behavior and avoid unrelated changes.\n\n"
+        "- Preserve the code's intended behavior and avoid unrelated changes.\n\n"
         "Constraints:\n"
-        "- Change only the provided client class.\n"
-        "- Keep method signatures unchanged. You may add variables if useful.\n"
+        f"{scope}"
+        "- Keep public method signatures unchanged unless the dependency forces a change.\n"
         "- Remove @Override only when the method no longer overrides a method in the updated dependency.\n"
         "- Update imports when required.\n\n"
         "Verification:\n"
         "The repair workflow will rebuild the project after applying your edits. Do not claim the build passed; the rebuild result determines that.\n\n"
-        f"{source_block}\n\n{error_block}\n\n"
+        f"{source_block}{api_block}\n\n"
         f"{EDIT_FORMAT}"
     )
     return prompt
@@ -144,21 +189,26 @@ def build_prompt(context: PromptContext) -> str:
 #: asked to reproduce a long file elides the middle, and the elision used to
 #: be written straight over the source.
 EDIT_FORMAT = f"""\
-Reply with one or more edits, each in exactly this format:
+Reply with one or more edits. Each one starts with the path of the file it
+applies to, exactly as given above, then:
 
+src/main/java/com/example/Example.java
 {SEARCH_MARKER}
-lines copied exactly from the file above
+lines copied exactly from that file
 {DIVIDER_MARKER}
 what those lines should become
 {REPLACE_MARKER}
 
 Rules:
-- Copy the SEARCH section character for character from the file above,
-  including indentation, comments and blank lines.
+- Copy the SEARCH section character for character from the file, including
+  indentation, comments and blank lines.
 - Include enough surrounding lines that the SEARCH section matches exactly
-  one place in the file, and no more than that.
-- Use a separate block for each place that changes.
-- Output only the blocks. No explanation, no fences, and never the whole class.\
+  one place in that file, and no more than that.
+- Use a separate block for each place that changes, and repeat the path
+  whenever you move to a different file.
+- Edit as many of the given files as the repair needs.
+- Output only the paths and blocks. No explanation, no fences, and never a
+  whole class.\
 """
 
 

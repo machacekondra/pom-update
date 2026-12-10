@@ -27,26 +27,30 @@ exercises.
    `repair_direct_compilation_failure_<attemptNumber-1>`. Staying on the same
    branch across consecutive compilation attempts keeps one branch per repair
    *episode* rather than per attempt.
-2. **Collect errors.** With `api_diff` off: `maven.parse_maven_errors(log)`,
-   which walks the log for `[ERROR] <path>:[line,col]` lines plus their
-   indented continuation lines, grouped by file. With `api_diff` on: the same
-   map, enriched by the [Java helper](java-helper.md) with `constructType` and
-   `apiChanges` per error.
+2. **Collect errors.** `_api_analysis(state)` runs the
+   [Java helper](java-helper.md) as a best effort. When it works, its error
+   map carries `constructType` and `apiChanges` per error; when it does not,
+   `maven.parse_maven_errors(log)` walks the log for `[ERROR] <path>:[line,col]`
+   lines plus their indented continuation lines, grouped by file.
    No errors → `NOT_REPAIRED`.
 3. **Snapshot.** `patches.store_errors(patch_folder, "prefix", errors)` writes
    `files/prefix_Files.txt` and `errors/prefix/<file>.txt`. The batch runner
    diffs these against the postfix snapshot to score the attempt.
-4. **Per file:**
-   - Resolve the source via `maven.source_file`, which strips a container path
-     prefix and falls back to matching the last three path segments — Maven
-     logs from a container do not always use the local checkout's name.
-   - Build the prompt with `prompts.build_prompt(PromptContext(...))`, with
-     the API changes attached when the analysis produced any.
-   - Call the model through `llm/invoke.request_model` — a subprocess.
-   - `extract_class` the fenced Java block that declares a type. None →
-     `ERROR_MODEL_RESPONSE`.
-   - Write everything to the patch folder, `diff -w -t` original against
-     updated, and copy over the source only if the diff is non-empty.
+4. **Offer the whole failing set to the model, in one call.**
+   - `_failing_files` resolves each source via `maven.source_file`, which
+     strips a container path prefix and falls back to matching the last three
+     path segments — Maven logs from a container do not always use the local
+     checkout's name. The Maven path stays the key throughout, since the patch
+     artifacts and the harness's error metrics are already keyed on it.
+   - One `prompts.build_prompt(PromptContext(files=[...]))` over all of them,
+     with the API changes attached when the analysis produced any.
+   - One call to the model through `llm/invoke.request_model` — a subprocess.
+   - `_edited_sources` parses the search/replace blocks and routes each to the
+     file its path names, retrying once for blocks that would not apply. See
+     [the prompt](pipelines-and-prompts.md#how-edits-come-back).
+   - Nothing usable in the reply → `ERROR_MODEL_RESPONSE`.
+   - Write every changed file to the patch folder, `diff -w -t` original
+     against updated, and copy over the source only if the diff is non-empty.
 5. **Nothing changed** across all files → `NOT_REPAIRED`.
 6. **Commit** `Direct compilation failure repair attempt N`.
 7. **Rebuild** via `builders.builder_for(state)` into `<patch folder>/output.log`.
@@ -59,9 +63,11 @@ exercises.
 
 ```
 output/<model>/<commit>/patches/patch1/
-  prompts/<stem>_prompt.txt
-  responses/<stem>_model_response.txt     raw model reply
-  responses/<stem>_response.txt           extracted class
+  prompts/repair_prompt.txt                the one prompt for the whole set
+  responses/repair_model_response.txt      the raw model reply
+  prompts/repair_retry1_prompt.txt         only if edits had to be re-asked
+  responses/repair_retry1_model_response.txt
+  responses/<stem>_response.txt            the patched source, per file
   original/<stem>                          source before
   updated/<stem>                           source after
   diffs/<stem>_diff.txt
@@ -69,6 +75,10 @@ output/<model>/<commit>/patches/patch1/
   errors/prefix/<stem>.txt    errors/postfix/<stem>.txt
   output.log                               the rebuild log
 ```
+
+The prompt and the raw reply are per *call*, not per file — there is one of
+each. Everything else stays per file, because that is what the harness's
+error metrics are keyed on.
 
 `<stem>` is `patches.artifact_stem(error_path)`: the file's whole path with
 separators flattened to underscores, so
