@@ -6,14 +6,14 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from ..config import PipelineFlags
+from ..config import flags_for
 from ..builders import builder_for
 from ..git import commit_changes, new_branch
 from ..llm.invoke import request_model
 from ..maven import classify_log, parse_maven_errors, source_file
 from ..patches import artifact_stem, store_errors
 from ..process import run
-from ..prompts import extract_class, make_fix_you_prompt, make_prompt
+from ..prompts import PromptContext, api_change_lines, build_prompt, extract_class
 from ..spoon import extract_spoon_japicmp
 from ._common import prepare
 
@@ -37,7 +37,7 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         previous_category = category
         new_branch(project, f"repair_direct_compilation_failure_{prior_attempt}")
 
-    flags = PipelineFlags.from_env()
+    flags = flags_for(state)
     api_result = extract_spoon_japicmp(state) if flags.api_diff else None
     error_map = api_result.get("files", {}) if api_result else parse_maven_errors(log_path)
     if not error_map:
@@ -60,10 +60,17 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
             return {"failureCategory": "NOT_APIDIFF", "previousFailureCategory": previous_category}
 
         original = source_path.read_text(encoding="utf-8", errors="replace")
-        if flags.fix_you:
-            prompt = make_fix_you_prompt(original, errors, pipeline, source_path.name)
-        else:
-            prompt = make_prompt(flags, original, errors, api_result)
+        prompt = build_prompt(flags, PromptContext(
+            source=original,
+            errors=errors,
+            file_name=source_path.name,
+            library=pipeline.get("libraryName", ""),
+            base_version=pipeline.get("baseVersion", ""),
+            new_version=pipeline.get("newVersion", ""),
+            # Present only when the helper actually ran and returned
+            # something, so the prompt cannot advertise an empty list.
+            api_changes=api_change_lines(errors) if api_result else None,
+        ))
         # Keyed on the full path, not the base name: two same-named classes
         # in different packages must not overwrite each other's artifacts.
         file_stem = artifact_stem(error_path)

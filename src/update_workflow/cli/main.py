@@ -186,8 +186,11 @@ def _run_fix(args: argparse.Namespace) -> int:
             return 0
         print(category)
 
+        # Resolved once, here, and carried in the state. Printing "continuing
+        # without API diff" was not enough on its own: the repair re-read
+        # PIPELINE from the environment, so it continued *with* the diff and
+        # ran the helper against jars that were never staged.
         flags = PipelineFlags.from_env()
-        jars = None
         if flags.api_diff:
             if bump.kind != "dependency":
                 # A parent or an imported BOM is packaging, not code: there is
@@ -195,10 +198,10 @@ def _run_fix(args: argparse.Namespace) -> int:
                 # version move for the prompt.
                 print(f"a {bump.kind} bump has no jar to diff; "
                       "continuing without API diff")
-            else:
-                jars = resolve_jars(bump, sandbox.parent, settings)
-                if jars is None:
-                    print("could not resolve both jars; continuing without API diff")
+                flags = flags.without_api_diff()
+            elif resolve_jars(bump, sandbox.parent, settings) is None:
+                print("could not resolve both jars; continuing without API diff")
+                flags = flags.without_api_diff()
 
         state: dict[str, Any] = {
             "pipeline": {
@@ -217,6 +220,7 @@ def _run_fix(args: argparse.Namespace) -> int:
                     "newVersion": bump.new_version,
                 },
             },
+            "pipelineName": flags.name,
             "buildMode": "local",
             "mavenSettings": str(settings) if settings else None,
             "dockerImage": "",

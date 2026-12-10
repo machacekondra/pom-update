@@ -32,6 +32,7 @@ from typing import Any
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from update_workflow.config import PipelineFlags
 from update_workflow.graph import build_graph
 
 GRAPH_RESULT_PREFIX = "UPDATE_WORKFLOW_GRAPH_RESULT="
@@ -45,6 +46,9 @@ def initial_state(request: dict[str, Any]) -> dict[str, Any]:
         **request,
         "dockerImage": pipeline["dockerImage"],
         "logFilePath": pipeline["logFilePath"],
+        # Resolve the strategy once, here, so every node downstream reads the
+        # same one from the state instead of re-deriving it from $PIPELINE.
+        "pipelineName": PipelineFlags.from_env().name,
         "attemptNumber": 1,
         "attempts": [],
     }

@@ -33,6 +33,21 @@ flags = PipelineFlags.parse("BASELINE_COT")
 
 `parse` upper-cases and strips, so `baseline_cot` works.
 
+### Who resolves it, and when
+
+Once, by whoever starts the case, and then it travels in the graph state as
+`pipelineName`. Nodes read it with `config.flags_for(state)`, which falls back
+to `$PIPELINE` only when the key is absent.
+
+This matters because the strategy can be *downgraded at runtime*:
+`flags.without_api_diff()` returns the matching named pipeline with the diff
+dropped (`BASELINE_COT_API_DIFF` → `BASELINE_COT`), which the CLI uses when a
+parent or BOM bump has no jar to diff, or the jars will not resolve. The flags
+used to be re-derived with `from_env()` in three separate places, so that
+decision was invisible to the other two: the CLI printed "continuing without
+API diff" and the repair then ran the Spoon helper anyway, against jars that
+were never staged.
+
 ## What each flag changes
 
 ### `api_diff`
@@ -66,14 +81,31 @@ if the helper supplied one, otherwise from `buggy_line_from_source`.
 
 ### `fix_you`
 
-Switches to a different prompt entirely (`make_fix_you_prompt`): names the
-library and the version range, asks for the updated code *plus* an explanation,
-and omits the APR framing. It is mutually exclusive with the others in
-practice — `FIX_YOU` sets no other flag.
+Switches to a different prompt entirely: names the library and the version
+range, asks for the updated code *plus* an explanation, and omits the APR
+framing. It is mutually exclusive with the others in practice — `FIX_YOU` sets
+no other flag.
 
 ## Prompt structure
 
-`prompts.make_prompt(flags, source, errors, api_result)` assembles:
+`prompts.build_prompt(flags, context)` is the single entry point; it dispatches
+`FIX_YOU` to its own builder and everything else to the APR one.
+
+The context is a `PromptContext` — data, not switches:
+
+| Field | |
+| --- | --- |
+| `source`, `errors`, `file_name` | the failing class and what Maven said about it |
+| `library`, `base_version`, `new_version` | the version move, used by `FIX_YOU` |
+| `api_changes` | the API lines when the helper ran *and* returned some, else `None` |
+
+`api_changes` replaces the old `api_diff` flag plus a separately-passed
+`api_result`. Those two could disagree, and when they did the prompt emitted
+"The new library version includes these changes:" followed by nothing —
+the header was guarded on the flag and the list on the data. Having the data
+is now the only thing that puts the section in the prompt.
+
+The APR builder assembles:
 
 ````text
 Act as an Automatic Program Repair (APR) tool, reply only with code, …
@@ -150,8 +182,10 @@ diagnosed after the fact.
 
 1. Add the name and its flag set to `PipelineFlags.KNOWN`.
 2. If it needs a new flag, add the field to the dataclass.
-3. Branch on it in `prompts.make_prompt` (or add a new prompt builder and
-   dispatch to it in `repairs/compilation.py`).
+3. Branch on it in `prompts._apr_prompt`, or add a builder and dispatch to it
+   in `prompts.build_prompt`. If it needs data nobody fetches yet, add a field
+   to `PromptContext` rather than a parameter — the point of the context is
+   that a flag cannot get out of step with the data it needs.
 4. Add it to the parametrised case list in `tests/test_pipeline_flags.py`.
 
 Nothing else reads the pipeline name as a string except `spoon.py`, which

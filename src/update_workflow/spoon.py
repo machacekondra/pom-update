@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .config import PipelineFlags, working_directory
+from .config import flags_for, working_directory
 from .maven import parse_maven_errors
 from .process import run
 
@@ -33,7 +33,7 @@ def extract_spoon_japicmp(state: dict[str, Any]) -> dict[str, Any]:
         "logFilePath": log_file_path,
         "oldJarPath": str(parent / f"{dependency['dependencyArtifactID']}-{dependency['previousVersion']}.jar"),
         "newJarPath": str(parent / f"{dependency['dependencyArtifactID']}-{dependency['newVersion']}.jar"),
-        "pipeline": PipelineFlags.from_env().name,
+        "pipeline": flags_for(state).name,
         "errors": parse_maven_errors(Path(log_file_path)),
     }
     process = run(

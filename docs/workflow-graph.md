@@ -44,6 +44,7 @@ declared here**, so adding a field to the state means adding it to the schema.
 | `pipeline` | `dict` | Per-case paths and dependency coordinates (see below) |
 | `breakingUpdate` | `dict` | The BUMP record, or a synthetic one for the CLI |
 | `maxAttempts` | `int` | Repair attempts before giving up |
+| `pipelineName` | `str` | The prompting strategy, resolved once by whoever started the case. Read with `config.flags_for(state)`; absent falls back to `$PIPELINE`. Carries runtime downgrades, such as the CLI dropping the API diff when there is no jar to compare |
 
 ### Build mode
 

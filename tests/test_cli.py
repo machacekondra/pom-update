@@ -196,3 +196,83 @@ class TestPreflight:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
         monkeypatch.setenv("LLM", "claude")
         assert _missing_llm_config() is None
+
+
+class TestTheResolvedPipelineReachesTheGraph:
+    """A runtime downgrade has to be recorded, not just announced.
+
+    `update-workflow fix` printed "continuing without API diff" and then
+    continued with it: the repair called `PipelineFlags.from_env()` again,
+    got api_diff back, and ran the Spoon helper against jars that were never
+    staged. The resolved pipeline now travels in the state.
+    """
+
+    @pytest.fixture
+    def driver(self, tmp_path, monkeypatch):
+        from update_workflow.builders import BuildResult
+        from update_workflow.cli import main as cli
+
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "pom.xml").write_text("<project/>", encoding="utf-8")
+
+        for key, value in {"LLM_TYPE": "anthropic", "ANTHROPIC_API_KEY": "x",
+                           "LLM": "claude"}.items():
+            monkeypatch.setenv(key, value)
+
+        class FakeBuilder:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def build(self, sandbox, log_path):
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text("COMPILATION ERROR", encoding="utf-8")
+                return BuildResult(log_path=log_path)
+
+        recorded = {}
+
+        class FakeGraph:
+            def invoke(self, state, config=None):
+                recorded["state"] = state
+                return {"attempts": []}
+
+        monkeypatch.setattr("update_workflow.builders.LocalBuilder", FakeBuilder)
+        monkeypatch.setattr(cli, "classify_log", lambda _path: "COMPILATION_FAILURE")
+        monkeypatch.setattr(cli, "build_graph", lambda *a, **k: FakeGraph())
+
+        def run(bump, *, jars=object(), pipeline="BASELINE_API_DIFF"):
+            monkeypatch.setenv("PIPELINE", pipeline)
+            monkeypatch.setattr(cli, "detect_bump", lambda *a, **k: bump)
+            monkeypatch.setattr(cli, "resolve_jars", lambda *a, **k: jars)
+            args = cli._parser().parse_args(["fix", "-C", str(project)])
+            cli._run_fix(args)
+            return recorded["state"]
+
+        return run
+
+    def test_a_bom_bump_downgrades_because_there_is_no_jar(self, driver):
+        bump = DependencyBump("com.example", "bom", "1.0", "2.0", kind="bom")
+
+        assert driver(bump)["pipelineName"] == "BASELINE"
+
+    def test_unresolvable_jars_downgrade(self, driver):
+        bump = DependencyBump("com.example", "lib", "1.0", "2.0")
+
+        assert driver(bump, jars=None)["pipelineName"] == "BASELINE"
+
+    def test_the_modifiers_survive_the_downgrade(self, driver):
+        bump = DependencyBump("com.example", "lib", "1.0", "2.0")
+
+        state = driver(bump, jars=None, pipeline="BASELINE_COT_API_DIFF_BUGGY")
+
+        assert state["pipelineName"] == "BASELINE_COT_BUGGY"
+
+    def test_resolvable_jars_keep_the_api_diff(self, driver):
+        bump = DependencyBump("com.example", "lib", "1.0", "2.0")
+
+        assert driver(bump)["pipelineName"] == "BASELINE_API_DIFF"
+
+    def test_a_pipeline_without_the_diff_is_recorded_as_is(self, driver):
+        bump = DependencyBump("com.example", "lib", "1.0", "2.0")
+
+        assert driver(bump, pipeline="BASELINE_COT")["pipelineName"] == "BASELINE_COT"

@@ -42,7 +42,7 @@ exercises.
      logs from a container do not always use the local checkout's name.
    - API-diff only: if no error on this file carries an `apiChanges` entry,
      return `NOT_APIDIFF`. The case is out of scope for this pipeline.
-   - Build the prompt (`make_fix_you_prompt` for `FIX_YOU`, else `make_prompt`).
+   - Build the prompt with `prompts.build_prompt(flags, PromptContext(...))`.
    - Call the model through `llm/invoke.request_model` — a subprocess.
    - `extract_class` the fenced Java block that declares a type. None →
      `ERROR_MODEL_RESPONSE`.

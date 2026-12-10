@@ -45,7 +45,8 @@ The suite covers the parts that run without Docker or a real LLM:
 | `test_repairs.py` | `repair_compilation` with the model and the build stubbed and everything else real: patch applied and rebuilt, prompt contents, no code block, unchanged patch, empty log, artifacts written, same-named classes, the Git branch and the recoverable original, no half-applied patch when one file aborts; plus the Java-version repair refusing local build mode |
 | `test_batch_results.py` | What reaches the results file: verdicts recorded, infrastructure failures parked as incomplete and retried, a late error discarding the case, and the `select_cases` rules |
 | `test_report.py` | Repaired/unrepaired counts, summed error metrics, incomplete reported separately, unpriced runs, multi-model discovery |
-| `test_pipeline_flags.py` | Flag parsing for each name, and that a typo raises rather than running as baseline |
+| `test_pipeline_flags.py` | Flag parsing for each name, a typo raising rather than running as baseline, the `without_api_diff` downgrade landing on a real named pipeline, and the state winning over the environment |
+| `test_prompts.py` | What reaches the model: no API section without API data, no empty promise of one, chain-of-thought and buggy-line additions, the FIX_YOU prompt, and API-line de-duplication |
 | `test_cli.py` | Bump detection end to end (uncommitted, committed, none, several), changed-file collection |
 | `test_detect.py` | Version resolution: properties, dependencyManagement, imported BOMs, remote parents, multi-module, one property moving several artifacts, and what must *not* count (plugin dependencies, unused managed entries) |
 | `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, prefix matching for dated releases, the price override |

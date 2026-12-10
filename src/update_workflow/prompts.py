@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from .config import PipelineFlags
@@ -35,47 +36,94 @@ def _api_change_type(api_type: str) -> str:
     return types.get(api_type, api_type)
 
 
-def make_prompt(flags: PipelineFlags, source: str,
-                errors: list[dict[str, Any]], api_result: dict[str, Any] | None) -> str:
+@dataclass(frozen=True)
+class PromptContext:
+    """Everything any prompt is built from.
+
+    Data, not switches. `api_changes` carries the API information when it was
+    asked for *and* obtained, and is None otherwise -- so "do we have API
+    information" and "does the prompt mention API information" cannot
+    disagree. They used to: `make_prompt` took an `api_diff` flag and an
+    `api_result` that could be None independently of it, and the combination
+    emitted "The new library version includes these changes:" followed by
+    nothing at all.
+    """
+
+    source: str
+    errors: list[dict[str, Any]]
+    file_name: str = ""
+    library: str = ""
+    base_version: str = ""
+    new_version: str = ""
+    api_changes: tuple[str, ...] | None = None
+
+
+def api_change_lines(errors: list[dict[str, Any]]) -> tuple[str, ...]:
+    """The API changes the Spoon/japicmp helper attached to these errors."""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for error in errors:
+        # constructType describes the error site (the Spoon code element),
+        # so the helper writes it on the error rather than on each change.
+        # Reading it off the change never matched and always yielded the
+        # literal "Construct" -- and since categoryTypes is empty for every
+        # ADD, that fallback was the common path, not the rare one.
+        construct_type = error.get("constructType") or "Construct"
+        for change in error.get("apiChanges", []):
+            categories = change.get("categoryTypes") or []
+            change_type = _api_change_type(categories[0]) if categories else construct_type
+            line = (f"{change_type} {change.get('element', '')} has been "
+                    f"{change.get('action', '')} in the new version of the dependency.")
+            if line not in seen:
+                lines.append(line)
+                seen.add(line)
+    return tuple(lines)
+
+
+def build_prompt(flags: PipelineFlags, context: PromptContext) -> str:
+    """The prompt for this pipeline. The only entry point callers need."""
+    if flags.fix_you:
+        return _fix_you_prompt(context)
+    return _apr_prompt(
+        context,
+        chain_of_thought=flags.chain_of_thought,
+        buggy_lines=flags.buggy_line,
+    )
+
+
+def _apr_prompt(context: PromptContext, *, chain_of_thought: bool = False,
+                buggy_lines: bool = False) -> str:
+    source, errors = context.source, context.errors
+    api_changes = context.api_changes
     header = (
         "Act as an Automatic Program Repair (APR) tool, reply only with code, without explanation.\n"
         "You are specialized in breaking dependency updates, in which the failure is caused by an external dependency.\n"
         "To solve the failure you can only work on the client code."
     )
     source_block = f"the following client code fails:\n```java\n{source}\n```"
-    if flags.buggy_line:
+    if buggy_lines:
         lines = "\n".join(f"```java\n{error.get('lineInCode') or buggy_line_from_source(source, error)}\n```" for error in errors)
         source_block += f"\nThe error is triggered in these specific lines:\n{lines}"
 
     error_lines: list[str] = []
     seen_errors: set[str] = set()
-    api_lines: list[str] = []
-    seen_api: set[str] = set()
     for error in errors:
         message = str(error.get("errorMessage") or "")
         additional = str(error.get("additionalInfo") or "")
-        if not flags.api_diff or message not in seen_errors:
+        # Repeated messages are collapsed only alongside an API diff, where
+        # the same error is reported once per changed element. Kept as it
+        # was: changing it would move every baseline number.
+        if api_changes is None or message not in seen_errors:
             error_lines.append(f"{message}\n{additional}")
             seen_errors.add(message)
-        if flags.api_diff and api_result:
-            # constructType describes the error site (the Spoon code element),
-            # so the helper writes it on the error rather than on each change.
-            # Reading it off the change never matched and always yielded the
-            # literal "Construct" -- and since categoryTypes is empty for every
-            # ADD, that fallback was the common path, not the rare one.
-            construct_type = error.get("constructType") or "Construct"
-            for change in error.get("apiChanges", []):
-                categories = change.get("categoryTypes") or []
-                change_type = _api_change_type(categories[0]) if categories else construct_type
-                line = f"{change_type} {change.get('element', '')} has been {change.get('action', '')} in the new version of the dependency."
-                if line not in seen_api:
-                    api_lines.append(line)
-                    seen_api.add(line)
     error_block = "with the following error information:\n" + "\n".join(error_lines)
-    if flags.api_diff:
+    # Only when there is something to list. The header used to be emitted on
+    # the flag alone, so an empty result promised the model a list of changes
+    # and then gave it nothing.
+    if api_changes:
         error_block += (
             "\nThe error is caused by a change in the API of the dependency. The new library version includes these changes:\n"
-            + "\n".join(api_lines)
+            + "\n".join(api_changes)
         )
 
     prompt = (
@@ -87,7 +135,7 @@ def make_prompt(flags: PipelineFlags, source: str,
         "Update imports when required by the newer dependency version, and avoid unrelated changes.\n"
         "Return only the fixed class."
     )
-    if flags.chain_of_thought:
+    if chain_of_thought:
         prompt += (
             "\nBefore the patch, briefly plan the repair inside <repair_strategy> tags. "
             "Then return the complete fixed class in a fenced java code block."
@@ -95,16 +143,16 @@ def make_prompt(flags: PipelineFlags, source: str,
     return prompt
 
 
-def make_fix_you_prompt(source: str, errors: list[dict[str, Any]],
-                         pipeline: dict[str, Any], file_name: str) -> str:
+def _fix_you_prompt(context: PromptContext) -> str:
     error_text = "\n".join(
         f"{error.get('errorMessage', '')}\n{error.get('additionalInfo', '')}"
-        for error in errors
+        for error in context.errors
     )
+    source = context.source
     return (
-        f"Due to an update of Library {pipeline.get('libraryName')} from version "
-        f"{pipeline.get('baseVersion')} to version {pipeline.get('newVersion')}, "
-        f"the code in file {file_name} below is causing errors.\n\n"
+        f"Due to an update of Library {context.library} from version "
+        f"{context.base_version} to version {context.new_version}, "
+        f"the code in file {context.file_name} below is causing errors.\n\n"
         f"Here is the error message:\n{error_text}\n\n"
         "Update the provided code to fix this error. Focus only on updates that do not "
         "change the code's functionality and are related to the library version update.\n\n"
