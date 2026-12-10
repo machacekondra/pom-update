@@ -354,3 +354,103 @@ class TestTheApiDiffIsBestEffort:
         compilation.repair_compilation(state)
 
         assert "Method removedMethod has been REMOVED" in stub["prompts"][0]
+
+
+SEARCH_REPLACE = """\
+<<<<<<< SEARCH
+        Helper.removedMethod();
+=======
+        Helper.renamedMethod();
+>>>>>>> REPLACE"""
+
+
+class TestSearchReplaceEdits:
+    """Targeted edits instead of handing back the whole class."""
+
+    def test_an_edit_is_applied_to_the_source(self, case, stub):
+        state, project, _ = case
+        stub["set_model"](SEARCH_REPLACE)
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "BUILD_SUCCESS"
+        source = (project / "src/main/java/com/example/Client.java").read_text()
+        assert "renamedMethod" in source
+        # Everything else is untouched, which whole-file replies cannot promise.
+        assert source.startswith("package com.example;")
+        assert "public class Client {" in source
+
+    def test_a_whole_class_reply_is_still_accepted(self, case, stub):
+        """Models that ignore the format must not break the repair."""
+        state, project, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "BUILD_SUCCESS"
+        assert "renamedMethod" in (project / "src/main/java/com/example/Client.java").read_text()
+
+    def test_an_elided_whole_class_is_discarded_not_written(self, case, stub):
+        """The failure the edit format exists to prevent.
+
+        Writing this truncates the file; the build then fails and the case is
+        scored as a model that could not repair it, when the source was
+        corrupted here instead.
+        """
+        state, project, _ = case
+        stub["set_model"](
+            "```java\npublic class Client {\n"
+            "    // ... rest of the class unchanged\n}\n```")
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "ERROR_MODEL_RESPONSE"
+        assert stub["builds"] == 0
+        assert (project / "src/main/java/com/example/Client.java").read_text() == SOURCE
+
+    def test_an_unmatched_edit_is_retried_with_the_reason(self, case, stub, monkeypatch):
+        state, project, _ = case
+        stub["set_model"]("")
+        replies = iter([
+            "<<<<<<< SEARCH\n        Helper.neverExisted();\n=======\n        x();\n>>>>>>> REPLACE",
+            SEARCH_REPLACE,
+        ])
+        asked: list[str] = []
+
+        def fake_request_model(prompt_path):
+            asked.append(Path(prompt_path).read_text(encoding="utf-8"))
+            return next(replies)
+
+        monkeypatch.setattr(compilation, "request_model", fake_request_model)
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "BUILD_SUCCESS"
+        assert len(asked) == 2
+        assert "does not appear in the file" in asked[1]
+        assert "renamedMethod" in (project / "src/main/java/com/example/Client.java").read_text()
+
+    def test_edits_that_never_match_do_not_corrupt_the_file(self, case, stub):
+        state, project, _ = case
+        stub["set_model"](
+            "<<<<<<< SEARCH\n        Helper.neverExisted();\n=======\n        x();\n>>>>>>> REPLACE")
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "ERROR_MODEL_RESPONSE"
+        assert (project / "src/main/java/com/example/Client.java").read_text() == SOURCE
+
+    def test_the_retry_prompt_is_kept_as_an_artifact(self, case, stub, monkeypatch):
+        state, _, patch_folder = case
+        stub["set_model"]("")
+        replies = iter([
+            "<<<<<<< SEARCH\n        nope();\n=======\n        x();\n>>>>>>> REPLACE",
+            SEARCH_REPLACE,
+        ])
+        monkeypatch.setattr(compilation, "request_model",
+                            lambda p: next(replies))
+
+        compilation.repair_compilation(state)
+
+        names = sorted(path.name for path in (patch_folder / "prompts").iterdir())
+        assert any("_retry1_prompt.txt" in name for name in names), names

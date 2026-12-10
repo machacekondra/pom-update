@@ -50,6 +50,7 @@ The suite covers the parts that run without Docker or a real LLM:
 | `test_detect.py` | Version resolution: properties, dependencyManagement, imported BOMs, remote parents, multi-module, one property moving several artifacts, and what must *not* count (plugin dependencies, unused managed entries) |
 | `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, prefix matching for dated releases, the price override |
 | `test_config_discovery.py` | `.env` found in the project and in a parent, the environment winning over the file, the checkout fallback, checkout detection, and the helper-jar default |
+| `test_edits.py` | Search/replace: parsing blocks out of prose and fences, exact and indentation-tolerant matching, ambiguous and unmatched sections rejected rather than guessed, sequential edits, and elision detection |
 | `test_extract_class.py` | Which fenced block is the patch: a plan that quotes a snippet first, before/after replies, every Java type declaration, and the fallback when none declares one |
 | `test_werror.py` | The POM rewrite: every occurrence relaxed, comments and the default namespace preserved, no backup file, an unparseable POM survived |
 
@@ -126,6 +127,7 @@ src/update_workflow/
   builders.py             Local vs Docker build strategies
   docker.py  git.py       image/container and checkout operations
   prompts.py  patches.py  prompt building, patch-folder bookkeeping
+  edits.py                search/replace blocks: parse, apply, report failures
   spoon.py                bridge to the Java helper
   repairs/                one module per repairable category
   llm/client.py           provider dispatch and cost accounting

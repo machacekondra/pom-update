@@ -15,6 +15,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .edits import (
+    DIVIDER_MARKER, REPLACE_MARKER, SEARCH_MARKER, Rejected, describe,
+)
+
 
 def _api_change_type(api_type: str) -> str:
     types = {
@@ -120,20 +124,61 @@ def build_prompt(context: PromptContext) -> str:
         "Goal:\n"
         "Repair this client class so it works with the updated dependency and resolves the reported build errors.\n\n"
         "Success criteria:\n"
-        "- Return a complete, compilable Java class that addresses the provided errors.\n"
+        "- Resolve the reported errors against the updated dependency.\n"
         "- Use the listed API changes when available; do not rely on APIs removed from the updated dependency.\n"
         "- Preserve the class's intended behavior and avoid unrelated changes.\n\n"
         "Constraints:\n"
         "- Change only the provided client class.\n"
         "- Keep method signatures unchanged. You may add variables if useful.\n"
         "- Remove @Override only when the method no longer overrides a method in the updated dependency.\n"
-        "- Update imports when required. Do not omit unchanged code or use placeholders.\n\n"
+        "- Update imports when required.\n\n"
         "Verification:\n"
-        "The repair workflow will rebuild the project after applying the class. Do not claim the build passed; the rebuild result determines that.\n\n"
+        "The repair workflow will rebuild the project after applying your edits. Do not claim the build passed; the rebuild result determines that.\n\n"
         f"{source_block}\n\n{error_block}\n\n"
-        "Output only the complete fixed class in a fenced java code block."
+        f"{EDIT_FORMAT}"
     )
     return prompt
+
+
+#: How edits come back. Search/replace rather than the whole class: a model
+#: asked to reproduce a long file elides the middle, and the elision used to
+#: be written straight over the source.
+EDIT_FORMAT = f"""\
+Reply with one or more edits, each in exactly this format:
+
+{SEARCH_MARKER}
+lines copied exactly from the file above
+{DIVIDER_MARKER}
+what those lines should become
+{REPLACE_MARKER}
+
+Rules:
+- Copy the SEARCH section character for character from the file above,
+  including indentation, comments and blank lines.
+- Include enough surrounding lines that the SEARCH section matches exactly
+  one place in the file, and no more than that.
+- Use a separate block for each place that changes.
+- Output only the blocks. No explanation, no fences, and never the whole class.\
+"""
+
+
+def retry_prompt(previous: str, rejected: list[Rejected]) -> str:
+    """Ask again for the edits that could not be applied.
+
+    An unmatched SEARCH section is a detectable failure rather than a silent
+    corruption, so it is worth one more round trip. Before this, a reply the
+    repair could not use ended the case as ERROR_MODEL_RESPONSE.
+    """
+    return (
+        f"{previous}\n\n"
+        "--- Your previous reply ---\n\n"
+        f"{describe(rejected)}\n\n"
+        "--- Try again ---\n\n"
+        "Reply with corrected edits for the changes above, in the same format. "
+        "Copy each SEARCH section character for character out of the file as "
+        "it was shown to you, and include enough lines around it to be unique. "
+        "Leave out any edit you no longer think is needed."
+    )
 
 
 #: A block that declares a type is the class; a block that declares none is a

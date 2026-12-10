@@ -55,6 +55,7 @@ Leaf modules deliberately stay small and single-purpose:
 | Module | Responsibility |
 | --- | --- |
 | `config.py` | `.env` discovery, checkout detection, child-process environment, timeout |
+| `edits.py` | Parsing and applying the model's search/replace blocks |
 | `process.py` | The only place the package calls `subprocess.run` |
 | `maven.py` | Log classification, error extraction, source-path resolution, `--settings` flags |
 | `git.py` | Branch/commit bookkeeping on the checkout being repaired |

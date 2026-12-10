@@ -115,6 +115,7 @@ src/update_workflow/      the workflow package
   maven.py                log classification and error extraction
   docker.py  git.py       image/container and checkout operations
   prompts.py  patches.py  prompt building, patch-folder bookkeeping
+  edits.py                search/replace blocks from the model
   spoon.py                bridge to the Java helper
   repairs/                one module per repairable category
   llm/client.py           provider dispatch and cost accounting

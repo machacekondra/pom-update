@@ -13,7 +13,10 @@ from ..llm.invoke import request_model
 from ..maven import classify_log, parse_maven_errors, source_file
 from ..patches import artifact_stem, store_errors
 from ..process import run
-from ..prompts import PromptContext, api_change_lines, build_prompt, extract_class
+from ..edits import apply_edits, looks_elided, parse_edits
+from ..prompts import (
+    PromptContext, api_change_lines, build_prompt, extract_class, retry_prompt,
+)
 from ..spoon import extract_spoon_japicmp
 from ._common import prepare
 
@@ -37,6 +40,65 @@ def _api_analysis(state: dict[str, Any]) -> dict[str, Any] | None:
         LOG.info("Continuing without the API diff: %s", error)
         LOG.debug("API diff traceback", exc_info=True)
         return None
+
+
+#: Extra round trips allowed when the model's edits will not apply. An
+#: unmatched SEARCH section is a detectable failure, so it is worth asking
+#: again -- but each ask is another paid call, so not many.
+MAX_EDIT_RETRIES = 1
+
+
+def _ask(prompt: str, patch_folder: Path, stem: str) -> str:
+    prompt_path = patch_folder / "prompts" / f"{stem}_prompt.txt"
+    prompt_path.parent.mkdir(parents=True, exist_ok=True)
+    prompt_path.write_text(prompt, encoding="utf-8")
+    response = request_model(prompt_path)
+    response_path = patch_folder / "responses" / f"{stem}_model_response.txt"
+    response_path.parent.mkdir(parents=True, exist_ok=True)
+    response_path.write_text(response, encoding="utf-8")
+    return response
+
+
+def _edited_source(original: str, prompt: str, patch_folder: Path,
+                   file_stem: str) -> str | None:
+    """The file with the model's edits applied, or None if it gave us nothing.
+
+    Search/replace first. A model that answers with a whole class anyway is
+    still accepted -- unless it elided the middle, which is the failure the
+    edit format exists to prevent and which must not be written to disk.
+    """
+    prompt_so_far, stem = prompt, file_stem
+    for attempt in range(MAX_EDIT_RETRIES + 1):
+        response = _ask(prompt_so_far, patch_folder, stem)
+        edits = parse_edits(response)
+
+        if not edits:
+            whole = extract_class(response)
+            if whole is None:
+                LOG.warning("No edits and no class in the reply for %s", file_stem)
+                return None
+            if looks_elided(whole):
+                # Writing this would truncate the file and the build would
+                # fail -- recorded as a repair the model could not make,
+                # when in fact we corrupted the source ourselves.
+                LOG.warning("Discarding an elided whole-file reply for %s", file_stem)
+                return None
+            return whole
+
+        updated, rejected = apply_edits(original, edits)
+        if not rejected:
+            return updated
+        if attempt == MAX_EDIT_RETRIES:
+            # Some edits may have applied. Keep them only if they changed
+            # something; a partially applied patch still has to compile, and
+            # the rebuild is what decides that.
+            LOG.warning("%d of %d edits would not apply to %s; keeping the rest",
+                        len(rejected), len(edits), file_stem)
+            return updated if updated != original else None
+        LOG.info("Retrying %s: %d edit(s) did not match", file_stem, len(rejected))
+        prompt_so_far = retry_prompt(prompt_so_far, rejected)
+        stem = f"{file_stem}_retry{attempt + 1}"
+    return None
 
 
 def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
@@ -88,16 +150,10 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         # Keyed on the full path, not the base name: two same-named classes
         # in different packages must not overwrite each other's artifacts.
         file_stem = artifact_stem(error_path)
-        prompt_path = patch_folder / "prompts" / f"{file_stem}_prompt.txt"
-        prompt_path.parent.mkdir(parents=True, exist_ok=True)
-        prompt_path.write_text(prompt, encoding="utf-8")
-        response = request_model(prompt_path)
-        response_path = patch_folder / "responses" / f"{file_stem}_model_response.txt"
-        response_path.parent.mkdir(parents=True, exist_ok=True)
-        response_path.write_text(response, encoding="utf-8")
-        updated_content = extract_class(response)
+        updated_content = _edited_source(original, prompt, patch_folder, file_stem)
         if updated_content is None:
             return {"failureCategory": "ERROR_MODEL_RESPONSE", "previousFailureCategory": previous_category}
+        response_path = patch_folder / "responses" / f"{file_stem}_model_response.txt"
         (response_path.parent / f"{file_stem}_response.txt").write_text(updated_content, encoding="utf-8")
 
         updated_path = patch_folder / "updated" / file_stem

@@ -97,10 +97,48 @@ Output only the complete fixed class in a fenced java code block.
 Repeated error messages are collapsed only when API changes are present,
 where the same error is reported once per changed element.
 
+## How edits come back
+
+Search/replace blocks, the format [aider](https://github.com/Aider-AI/aider)
+uses (Apache-2.0; the mechanism was reimplemented here, not vendored):
+
+```
+<<<<<<< SEARCH
+lines copied exactly from the file
+=======
+what they should become
+>>>>>>> REPLACE
+```
+
+The repair used to ask for the whole class and write whatever came back over
+the source. That is the most expensive thing a model can return, and it fails
+in a specific way: asked to reproduce a 2,000-line class, a model elides the
+middle as `// ... rest of the class unchanged`, the file is truncated, the
+build fails, and the case is recorded as a model that could not repair it.
+The prompt's "do not omit unchanged code" was the only thing in the way.
+
+`edits.py` parses and applies the blocks:
+
+- A SEARCH section matching exactly one place is replaced.
+- Matching several places is **rejected**, not guessed at.
+- Matching none is retried once, with the reason quoted back to the model
+  (`prompts.retry_prompt`). `MAX_EDIT_RETRIES` in `repairs/compilation.py`
+  bounds this -- each retry is another paid call.
+- Indentation differences are tolerated: models reproduce content far more
+  reliably than leading whitespace.
+- Blocks are applied in order against the file as it stands, so two edits may
+  touch the same region in sequence.
+
+A model that replies with a whole class anyway is still accepted, by
+`extract_class` below -- **unless** the reply looks elided, in which case it
+is discarded. Writing it would corrupt the file, and a corrupted file is
+worse than no repair.
+
 ## Extracting the patch
 
-`prompts.extract_class(response)` pulls fenced ```` ```java ```` blocks out of
-the reply and picks by **what a block contains**, not where it sits:
+`prompts.extract_class(response)` is the fallback for a reply that contains no
+search/replace blocks. It pulls fenced ```` ```java ```` blocks out and picks
+by **what a block contains**, not where it sits:
 
 - No block at all → `None`, which the repair turns into `ERROR_MODEL_RESPONSE`.
 - Otherwise, the **last** block that declares a type (`class`, `interface`,
