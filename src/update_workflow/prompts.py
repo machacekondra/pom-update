@@ -116,13 +116,22 @@ def build_prompt(context: PromptContext) -> str:
         )
 
     prompt = (
-        f"{header}\n\n{source_block}\n\n{error_block}\n\n"
-        "Propose a patch that fixes the issue. Return only a complete and compilable class in a fenced code block.\n"
-        "Do not omit unchanged code or use placeholders such as // ... (rest of the class remains unchanged).\n"
-        "Do not change method signatures. You may add variables if useful.\n"
-        "Remove @Override only when the method no longer overrides a method in the updated dependency.\n"
-        "Update imports when required by the newer dependency version, and avoid unrelated changes.\n"
-        "Return only the fixed class."
+        f"{header}\n\n"
+        "Goal:\n"
+        "Repair this client class so it works with the updated dependency and resolves the reported build errors.\n\n"
+        "Success criteria:\n"
+        "- Return a complete, compilable Java class that addresses the provided errors.\n"
+        "- Use the listed API changes when available; do not rely on APIs removed from the updated dependency.\n"
+        "- Preserve the class's intended behavior and avoid unrelated changes.\n\n"
+        "Constraints:\n"
+        "- Change only the provided client class.\n"
+        "- Keep method signatures unchanged. You may add variables if useful.\n"
+        "- Remove @Override only when the method no longer overrides a method in the updated dependency.\n"
+        "- Update imports when required. Do not omit unchanged code or use placeholders.\n\n"
+        "Verification:\n"
+        "The repair workflow will rebuild the project after applying the class. Do not claim the build passed; the rebuild result determines that.\n\n"
+        f"{source_block}\n\n{error_block}\n\n"
+        "Output only the complete fixed class in a fenced java code block."
     )
     return prompt
 

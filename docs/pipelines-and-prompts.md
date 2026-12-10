@@ -11,6 +11,9 @@ rather than to the tool. The three wording experiments were deleted. The API
 diff was never really a prompt variant at all: it is a capability, and it is
 now used whenever the analysis can be produced.
 
+The remaining prompt is goal-oriented: it states the repair goal, success
+criteria, constraints, and how the workflow verifies the result by rebuilding.
+
 ## PromptContext
 
 `build_prompt` takes a single context. Data, not switches:
@@ -56,6 +59,23 @@ Act as an Automatic Program Repair (APR) tool, reply only with code, …
 You are specialized in breaking dependency updates, …
 To solve the failure you can only work on the client code.
 
+Goal:
+Repair this client class so it works with the updated dependency and resolves
+the reported build errors.
+
+Success criteria:
+- Complete, compilable class that addresses the errors
+- Uses listed API changes when available
+- Preserves intended behavior, without unrelated changes
+
+Constraints:
+- Change only the provided client class
+- Keep method signatures unchanged
+- Do not omit code or use placeholders
+
+Verification:
+The workflow rebuilds the project after applying the class.
+
 the following client code fails:
 ```java
 <the whole source file>
@@ -71,13 +91,7 @@ with the following error information:
  Method foo(int) has been REMOVED in the new version of the dependency.
  …]
 
-Propose a patch that fixes the issue. Return only a complete and compilable
-class in a fenced code block.
-Do not omit unchanged code or use placeholders …
-Do not change method signatures. You may add variables if useful.
-Remove @Override only when the method no longer overrides …
-Update imports when required by the newer dependency version …
-Return only the fixed class.
+Output only the complete fixed class in a fenced java code block.
 ````
 
 Repeated error messages are collapsed only when API changes are present,
