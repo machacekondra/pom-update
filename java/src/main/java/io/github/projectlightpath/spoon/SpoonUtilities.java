@@ -6,6 +6,7 @@ import io.github.projectlightpath.models.ErrorInfo;
 import spoon.Launcher;
 import spoon.reflect.CtModel;
 import spoon.reflect.code.CtComment;
+import spoon.reflect.cu.SourcePosition;
 import spoon.reflect.declaration.*;
 import spoon.reflect.reference.CtTypeReference;
 import spoon.reflect.visitor.filter.TypeFilter;
@@ -13,6 +14,8 @@ import spoon.support.reflect.declaration.CtConstructorImpl;
 import spoon.support.reflect.declaration.CtFieldImpl;
 import spoon.support.reflect.declaration.CtMethodImpl;
 
+import java.io.File;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -27,13 +30,16 @@ public class SpoonUtilities {
      */
     private CtModel model;
     private Client client;
+    /**
+     * The file whose errors are being localised, absolute. Null means the
+     * model holds a single file and the base name is enough to identify it.
+     */
+    private Path currentFile;
 
     public SpoonUtilities(Client client) {
         this.client = client;
-       /*
-        @TODO: implement the case for MavenLauncher
-        */
-//        this.model = client.createModel();
+        // The model is set by the extractor, which builds it once for the
+        // whole project via Client.createProjectModel().
     }
 
     /**
@@ -59,13 +65,13 @@ public class SpoonUtilities {
         List<CtElement> result = model.filterChildren(element ->
                 shouldBeIgnored(element)
                         && element.getPosition().isValidPosition()
-                        && element.getPosition().toString().contains(fileName)
+                        && isTheCurrentFile(element.getPosition(), fileName)
                         && element.getPosition().getLine() == lineNumber
         ).list();
 
 //        add imports manually because they are not in the children list
         model.getRootPackage().getFactory().CompilationUnit().getMap().forEach((k, v) -> {
-            if (v.getPosition().toString().contains(fileName)) {
+            if (isTheCurrentFile(v.getPosition(), fileName)) {
                 v.getImports().forEach(imp -> {
                     if (shouldBeIgnored(imp)
                             && imp.getPosition().isValidPosition()
@@ -76,6 +82,27 @@ public class SpoonUtilities {
             }
         });
         return new HashSet<>(result);
+    }
+
+    /**
+     * Whether a Spoon position belongs to the file currently being examined.
+     *
+     * <p>The model now holds the whole project rather than one class, so the
+     * base name is no longer enough to tell files apart: two classes called
+     * {@code Client.java} in different packages would both match, and the
+     * errors reported against one would be localised against the other. When
+     * {@link #currentFile} is set, the absolute path decides; the name check
+     * is kept only as the fallback for a model built from a single file.
+     *
+     * @param position the element's position
+     * @param fileName the base name from the Maven error log
+     */
+    private boolean isTheCurrentFile(SourcePosition position, String fileName) {
+        if (currentFile == null) {
+            return position.toString().contains(fileName);
+        }
+        File file = position.isValidPosition() ? position.getFile() : null;
+        return file != null && file.getAbsolutePath().equals(currentFile.toAbsolutePath().toString());
     }
 
     /**

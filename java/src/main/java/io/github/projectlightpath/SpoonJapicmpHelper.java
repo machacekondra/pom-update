@@ -29,6 +29,14 @@ public final class SpoonJapicmpHelper {
     private static final String RESULT_PREFIX = "UPDATE_WORKFLOW_SPOON_RESULT=";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * The caller map goes into a prompt, so it is bounded here rather than in
+     * the consumer: a widely used class can have hundreds of references, and
+     * the first few dozen already tell the model what it needs to avoid
+     * breaking. The Python side trims again to its own budget.
+     */
+    private static final int MAX_REFERENCES_PER_FILE = 60;
+
     private SpoonJapicmpHelper() {
     }
 
@@ -91,7 +99,7 @@ public final class SpoonJapicmpHelper {
             }
             files.put(entry.getKey(), fileErrors);
         }
-        return Map.of("files", files);
+        return Map.of("files", files, "references", extractor.findReferences(MAX_REFERENCES_PER_FILE));
     }
 
     private static MavenErrorLog createErrorLog(Map<String, Object> request) {

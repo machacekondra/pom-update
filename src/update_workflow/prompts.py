@@ -49,11 +49,19 @@ def _api_change_type(api_type: str) -> str:
 
 @dataclass(frozen=True)
 class SourceFile:
-    """One failing file: where it is, what it holds, what Maven said."""
+    """One failing file: where it is, what it holds, what Maven said.
+
+    `used_by` is the caller map: the members elsewhere in the project that
+    reference the types this file declares, as signatures rather than source.
+    Those files compile today, so they are not in the error log and the model
+    never sees them -- which is how a repair that widens a parameter or drops
+    an overload breaks twenty places the rebuild then blames on the repair.
+    """
 
     path: str
     source: str
     errors: list[dict[str, Any]] = field(default_factory=list)
+    used_by: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -128,10 +136,19 @@ def build_prompt(context: PromptContext) -> str:
     blocks: list[str] = []
     for item in context.files:
         errors = "\n".join(_error_lines(item.errors, collapse=api_changes is not None))
+        used_by = ""
+        if item.used_by:
+            used_by = (
+                f"\nElsewhere in the project, these still compile and use "
+                f"{item.path}. They are not shown and you cannot edit them, "
+                f"so your repair has to keep working for them:\n"
+                + "\n".join(f"- {line}" for line in item.used_by)
+            )
         blocks.append(
             f"File: {item.path}\n"
             f"```java\n{item.source}\n```\n"
             f"Errors reported in {item.path}:\n{errors}"
+            f"{used_by}"
         )
     lead = ("The following client files fail to compile. They are part of one "
             "project and must end up consistent with each other.\n\n"
@@ -163,6 +180,9 @@ def build_prompt(context: PromptContext) -> str:
         if several else
         "- Change only the provided client class.\n"
     )
+    if any(item.used_by for item in context.files):
+        scope += ("- Stay compatible with the uses listed under each file. Those "
+                  "files are not shown to you and will not be repaired.\n")
 
     prompt = (
         f"{header}\n\n"

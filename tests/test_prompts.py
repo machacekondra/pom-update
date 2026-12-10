@@ -138,3 +138,49 @@ class TestTheWholeFailingSet:
 
         assert "starts with the path of the file it" in prompt
         assert "repeat the path" in prompt
+
+
+class TestTheCallerMap:
+    """Who else uses the failing file, as signatures rather than source.
+
+    Showing the model only what fails to compile hides the files that use it
+    and still compile. Those are the ones a repair breaks quietly: widen a
+    parameter, drop an overload, and the twenty other call sites fail on a
+    rebuild that blames the repair rather than the missing context.
+    """
+
+    def with_callers(self, *used_by: str) -> PromptContext:
+        return PromptContext(files=[SourceFile(
+            path="src/main/java/com/example/Client.java", source=SOURCE,
+            errors=ERRORS, used_by=used_by)])
+
+    def test_the_callers_are_listed(self):
+        prompt = build_prompt(self.with_callers(
+            "src/main/java/com/example/Engine.java: com.example.Engine.run() uses it",
+            "src/main/java/com/example/Sub.java: com.example.Sub extends it"))
+
+        assert "com.example.Engine.run() uses it" in prompt
+        assert "com.example.Sub extends it" in prompt
+
+    def test_the_model_is_told_it_cannot_edit_them(self):
+        """Their source is not in the prompt, so an edit could not apply."""
+        prompt = build_prompt(self.with_callers("a/B.java: a.B.c() uses it"))
+
+        assert "you cannot edit them" in prompt
+        assert "Stay compatible with the uses listed under each file." in prompt
+
+    def test_no_callers_means_no_section_and_no_constraint(self):
+        prompt = build_prompt(context())
+
+        assert "still compile and use" not in prompt
+        assert "Stay compatible with the uses listed" not in prompt
+
+    def test_the_list_is_attached_to_the_file_it_belongs_to(self):
+        prompt = build_prompt(PromptContext(files=[
+            SourceFile(path="A.java", source="class A {}", errors=ERRORS,
+                       used_by=("x/X.java: x.X.f() uses it",)),
+            SourceFile(path="B.java", source="class B {}", errors=ERRORS),
+        ]))
+
+        assert prompt.index("x.X.f() uses it") < prompt.index("File: B.java")
+        assert "use A.java" in prompt

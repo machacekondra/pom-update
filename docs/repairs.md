@@ -43,7 +43,9 @@ exercises.
      checkout's name. The Maven path stays the key throughout, since the patch
      artifacts and the harness's error metrics are already keyed on it.
    - One `prompts.build_prompt(PromptContext(files=[...]))` over all of them,
-     with the API changes attached when the analysis produced any.
+     with the API changes attached when the analysis produced any, and each
+     file's [caller map](java-helper.md#references--the-caller-map) when it
+     produced one.
    - One call to the model through `llm/invoke.request_model` — a subprocess.
    - `_edited_sources` parses the search/replace blocks and routes each to the
      file its path names, retrying once for blocks that would not apply. See

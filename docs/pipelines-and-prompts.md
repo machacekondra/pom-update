@@ -23,6 +23,9 @@ criteria, constraints, and how the workflow verifies the result by rebuilding.
 | `files` | every failing file: its `path`, its whole `source`, and the `errors` Maven reported in it (from `parse_maven_errors` or the Java helper) |
 | `api_changes` | the API lines when the Spoon/japicmp analysis produced some, else `None` |
 
+Each `SourceFile` also carries `used_by`: the [caller
+map](java-helper.md#references--the-caller-map) for that file.
+
 `files` is the **whole failing set**, not one file. A breaking dependency
 update does not respect file boundaries — rename the method an interface
 declares and every implementor of it has to move too — but the repair used to
@@ -38,6 +41,35 @@ been split up. Now one call sees all of them, and the prompt says so:
 Each file is introduced by `File: <path>` and followed by its own errors, so
 the model is not left to work out which error belongs to which file. The
 single-file wording is kept for the single-file case.
+
+## Who else uses the file
+
+Showing the model the whole failing set covers the callers that are **also**
+broken — Java being statically typed, a renamed method usually breaks its
+callers too, so they are already in the error log. It does not cover the
+callers that still compile, and those are the ones a repair breaks quietly:
+widen a parameter, drop an overload, make a class abstract, and twenty other
+call sites fail on the next rebuild, which reports that as the repair failing.
+
+So each file carries `used_by`, a list of signatures from the Java helper:
+
+```text
+Elsewhere in the project, these still compile and use
+src/main/java/com/example/Client.java. They are not shown and you cannot edit
+them, so your repair has to keep working for them:
+- src/.../impl/MySqlEngine.java: com….MySqlEngine.MYSQL_QUERY_EXCEPTION_HANDLER
+  : QueryExceptionHandler uses it
+```
+
+and the Constraints section gains "Stay compatible with the uses listed under
+each file." Signatures, not source: enough to keep the repair compatible, and
+small enough that it does not crowd out the code being repaired. Capped at
+`MAX_USED_BY_LINES` in `repairs/compilation.py`.
+
+They are deliberately **not** offered for editing. Their source is not in the
+prompt, so a SEARCH section against one could not match anything anyway, and
+a caller that genuinely has to change will fail the rebuild and arrive in the
+next attempt's error map — where the multi-file repair above picks it up.
 
 `api_changes` is the whole of what used to be the `api_diff` flag. The flag
 and the `api_result` passed beside it could disagree, and when they did the

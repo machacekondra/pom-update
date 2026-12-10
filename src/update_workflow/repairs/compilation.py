@@ -61,6 +61,13 @@ def _ask(prompt: str, patch_folder: Path, stem: str) -> str:
     return response
 
 
+#: The most caller-map lines to put in the prompt for any one file. The
+#: helper already caps what it returns; this is the prompt's own budget, and
+#: a widely used class is exactly the case where the list is long and the
+#: first few lines already make the point.
+MAX_USED_BY_LINES = 25
+
+
 @dataclass(frozen=True)
 class _Failing(SourceFile):
     """A failing file, plus where it really lives on disk."""
@@ -68,13 +75,34 @@ class _Failing(SourceFile):
     absolute: str = ""
 
 
-def _failing_files(project: Path, error_map: dict[str, list[dict[str, Any]]]) -> dict[str, _Failing]:
+def _used_by(references: list[dict[str, Any]], project: Path) -> tuple[str, ...]:
+    """The caller map for one file, as lines for the prompt.
+
+    The helper reports absolute paths; the prompt shows every other path
+    relative to the project, so these are made to match.
+    """
+    lines: list[str] = []
+    for reference in references[:MAX_USED_BY_LINES]:
+        where = str(reference.get("file") or "")
+        try:
+            where = Path(where).resolve().relative_to(project.resolve()).as_posix()
+        except (ValueError, OSError):
+            where = Path(where).name
+        relation = reference.get("relation") or "uses"
+        lines.append(f"{where}: {reference.get('member', '')} {relation} it")
+    return tuple(lines)
+
+
+def _failing_files(project: Path, error_map: dict[str, list[dict[str, Any]]],
+                   references: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, _Failing]:
     """The files Maven complained about, keyed by the path it used.
 
     The Maven path is the key throughout -- it is what the patch artifacts
     and the harness's error metrics are already keyed on -- while `absolute`
-    is where the bytes are.
+    is where the bytes are. `references` is the helper's caller map, keyed
+    the same way.
     """
+    references = references or {}
     failing: dict[str, _Failing] = {}
     for error_path, errors in error_map.items():
         if not errors:
@@ -91,6 +119,7 @@ def _failing_files(project: Path, error_map: dict[str, list[dict[str, Any]]]) ->
             path=relative,
             source=source_path.read_text(encoding="utf-8", errors="replace"),
             errors=errors,
+            used_by=_used_by(references.get(error_path) or [], project),
             absolute=str(source_path),
         )
     return failing
@@ -203,7 +232,8 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     # implementors, and the two patches were free to contradict each other --
     # which the single rebuild afterwards would then report as a failure of
     # the repair rather than of the way it was split up.
-    offered = _failing_files(project, error_map)
+    offered = _failing_files(
+        project, error_map, api_result.get("references") if api_result else None)
     if not offered:
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
 

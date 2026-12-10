@@ -8,6 +8,7 @@ import io.github.projectlightpath.japicmp_analyzer.ApiChange;
 import io.github.projectlightpath.japicmp_analyzer.JApiCmpAnalyze;
 import io.github.projectlightpath.models.ErrorInfo;
 import io.github.projectlightpath.models.MavenErrorLog;
+import io.github.projectlightpath.spoon.ProjectReferences;
 import io.github.projectlightpath.spoon.SpoonUtilities;
 import spoon.reflect.CtModel;
 import spoon.reflect.declaration.CtElement;
@@ -24,6 +25,13 @@ public class SpoonConstructExtractor {
     private final MavenErrorLog mavenErrorLog;
     private final JApiCmpAnalyze japicmpAnalyzer;
     private final SpoonUtilities spoonUtilities;
+
+    /**
+     * Maven's path for each failing file against the absolute path it
+     * resolves to. Filled while extracting, so the caller map can be built
+     * from the same model without resolving the paths a second time.
+     */
+    private final Map<String, Path> failingFiles = new LinkedHashMap<>();
 
 
     public SpoonConstructExtractor(MavenErrorLog mavenErrorLog, JApiCmpAnalyze japicmpAnalyzer, SpoonUtilities spoonUtilities) {
@@ -48,6 +56,28 @@ public class SpoonConstructExtractor {
         return detectedFiles;
     }
 
+    /**
+     * Who else in the project uses the failing files.
+     *
+     * <p>Only meaningful after {@link #extractCausingConstructs()}, which is
+     * what builds the model and resolves the paths.
+     *
+     * @param limit the most references to report for any one failing file
+     */
+    public Map<String, List<Map<String, Object>>> findReferences(int limit) {
+        if (spoonUtilities.getModel() == null || failingFiles.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return ProjectReferences.find(spoonUtilities.getModel(), failingFiles, limit);
+        } catch (RuntimeException e) {
+            // Context for the prompt, not a result. Losing it is worth far
+            // less than losing the API changes the caller came for.
+            log.info("Could not build the caller map: {}", e.toString());
+            return Map.of();
+        }
+    }
+
     public static Path getDirectFilePath(String filePath, String projectPath) {
 
 
@@ -66,16 +96,26 @@ public class SpoonConstructExtractor {
         Map<String, Set<DetectedFileWithErrors>> detectedFiles = new HashMap<>();
 
         Map<String, Set<ErrorInfo>> errorInfoMap = mavenErrorLog.getErrorInfo();
+
+        // One model, for the whole project, built once. It used to be rebuilt
+        // inside this loop from the single failing file, so every model held
+        // exactly one class: nothing could be asked about the rest of the
+        // project, and the cost was paid once per file in the error log.
+        CtModel model = spoonUtilities.getClient().createProjectModel();
+        spoonUtilities.setModel(model);
+
         /*
          * For each error in the error log, we try to find the corresponding construct in the client application code
          * Each key is the bug file that contains the error
          * Each value is a set of error information extracted from the log file and related to de bug file
          */
         errorInfoMap.forEach((key, value) -> {
-            Path filePath = getDirectFilePath(key, spoonUtilities.getClient().getSourcePath().toString());
-
-            CtModel model = spoonUtilities.getClient().createModel(filePath);
-            spoonUtilities.setModel(model);
+            // Which file the errors belong to. The model now holds every
+            // file, so this is what keeps the errors reported against one
+            // class from being localised against a same-named other.
+            spoonUtilities.setCurrentFile(
+                    failingFiles.computeIfAbsent(key, path -> getDirectFilePath(
+                            path, spoonUtilities.getClient().getSourcePath().toString())));
 
             value.forEach(errorInfo -> {
                 // all elements from the buggy line in the client application code

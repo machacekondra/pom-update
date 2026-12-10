@@ -547,3 +547,83 @@ class TestRepairingSeveralFilesAtOnce:
         assert delta["failureCategory"] == "ERROR_MODEL_RESPONSE"
         assert "removedMethod" in (
             project / "src/main/java/com/example/Client.java").read_text()
+
+
+class TestTheCallerMapReachesThePrompt:
+    """The helper reports who else in the project uses each failing file.
+
+    Java being statically typed, a breaking change usually breaks the callers
+    too, so they are already in the error log and already in the prompt. The
+    ones this covers are the callers that still compile -- invisible to the
+    error log, and exactly what a repair breaks without noticing.
+    """
+
+    def helper(self, *references):
+        return lambda _state: {
+            "files": {"/project/src/main/java/com/example/Client.java": [
+                {"errorMessage": "[ERROR] cannot find symbol", "additionalInfo": "",
+                 "clientLinePosition": "5"}
+            ]},
+            "references": {
+                "/project/src/main/java/com/example/Client.java": list(references)},
+        }
+
+    def test_a_reference_is_shown_with_a_project_relative_path(self, case, stub, monkeypatch):
+        state, project, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+        monkeypatch.setattr(compilation, "extract_spoon_japicmp", self.helper(
+            {"relation": "uses", "member": "com.example.Engine.run() : void",
+             "file": str(project / "src/main/java/com/example/Engine.java")}))
+
+        compilation.repair_compilation(state)
+
+        assert ("src/main/java/com/example/Engine.java: com.example.Engine.run() "
+                ": void uses it") in stub["prompts"][0]
+
+    def test_the_model_is_told_to_stay_compatible(self, case, stub, monkeypatch):
+        state, project, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+        monkeypatch.setattr(compilation, "extract_spoon_japicmp", self.helper(
+            {"relation": "implements", "member": "com.example.Sub",
+             "file": str(project / "src/main/java/com/example/Sub.java")}))
+
+        compilation.repair_compilation(state)
+
+        assert "Stay compatible with the uses listed" in stub["prompts"][0]
+
+    def test_a_helper_that_reports_none_adds_no_section(self, case, stub, monkeypatch):
+        """Older helper jars have no `references` key at all."""
+        state, _, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+        monkeypatch.setattr(compilation, "extract_spoon_japicmp", lambda s: {
+            "files": {"/project/src/main/java/com/example/Client.java": [
+                {"errorMessage": "x", "additionalInfo": "", "clientLinePosition": "5"}]}})
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "BUILD_SUCCESS"
+        assert "still compile and use" not in stub["prompts"][0]
+
+    def test_the_list_is_capped(self, case, stub, monkeypatch):
+        """A widely used class must not crowd the source out of the prompt."""
+        state, project, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+        monkeypatch.setattr(compilation, "extract_spoon_japicmp", self.helper(*[
+            {"relation": "uses", "member": f"com.example.C{n}.run()",
+             "file": str(project / f"src/main/java/com/example/C{n}.java")}
+            for n in range(100)]))
+
+        compilation.repair_compilation(state)
+
+        listed = stub["prompts"][0].count(" uses it")
+        assert listed == compilation.MAX_USED_BY_LINES
+
+    def test_a_path_outside_the_project_keeps_its_name(self, case, stub, monkeypatch):
+        state, _, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+        monkeypatch.setattr(compilation, "extract_spoon_japicmp", self.helper(
+            {"relation": "uses", "member": "other.Thing.f()", "file": "/somewhere/Thing.java"}))
+
+        compilation.repair_compilation(state)
+
+        assert "Thing.java: other.Thing.f() uses it" in stub["prompts"][0]
