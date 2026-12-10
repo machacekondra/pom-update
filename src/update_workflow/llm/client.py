@@ -90,14 +90,14 @@ def get_llm_response(prompt, _llm_type: LLMType):
 
 
 def _cost_file_path():
-    """Path of the per-model, per-pipeline cost file.
+    """Path of the per-model cost file.
 
     Resolved on demand. Computing it in the class body made importing this
-    module raise AttributeError whenever LLM happened to be unset.
+    module raise AttributeError whenever LLM happened to be unset. The name
+    used to carry a pipeline suffix too, from the days of nine of them.
     """
     model = (os.getenv("LLM") or "unknown-model").replace("/", "_")
-    pipeline = os.getenv("PIPELINE") or "unknown-pipeline"
-    return f'costs_{model}_{pipeline}.json'
+    return f'costs_{model}.json'
 
 
 def _empty_costs():

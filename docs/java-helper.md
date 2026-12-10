@@ -46,7 +46,6 @@ run with `cwd` = repository root, request JSON on stdin.
   "logFilePath":  "/…/<commit>.log",
   "oldJarPath":   "/…/projects/<commit>/<artifact>-<previousVersion>.jar",
   "newJarPath":   "/…/projects/<commit>/<artifact>-<newVersion>.jar",
-  "pipeline":     "BASELINE_API_DIFF",
   "errors":       { "<file path>": [ { …parse_maven_errors record… } ] }
 }
 ```
@@ -99,9 +98,10 @@ Python side with both streams attached.
 5. Serialise to the `files` map above.
 
 Step 4 is why the result can legitimately contain errors with an empty
-`apiChanges` list, and why `repair_compilation` returns `NOT_APIDIFF` when a
-whole file comes back that way: the failure is real but no API change explains
-it, so an API-diff prompt has nothing to add.
+`apiChanges` list: the failure is real but no API change explains it. The
+repair simply builds its prompt without an API section in that case. It used
+to return the terminal category `NOT_APIDIFF` and abandon the case, which
+suited scoring an experiment and not repairing a build.
 
 ## Source layout
 

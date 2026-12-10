@@ -37,13 +37,17 @@ def _load_json(path: Path) -> dict[str, Any]:
 
 
 def _cost_files(root: Path, model: str) -> list[Path]:
-    """Cost files for a model, across whatever pipelines it was run under.
+    """Cost files for a model.
 
     The output folder spells a model `a-b` and the cost file spells it `a_b`,
-    so both separators have to be tried.
+    so both separators have to be tried. The trailing glob keeps picking up
+    the older `costs_<model>_<pipeline>.json` files from before the pipelines
+    were removed, so an existing output tree still reports its spend.
     """
     seen: dict[Path, None] = {}
     for spelling in {model, model.replace("-", "_")}:
+        for path in sorted(root.glob(f"costs_{spelling}.json")):
+            seen[path] = None
         for path in sorted(root.glob(f"costs_{spelling}_*.json")):
             seen[path] = None
     return list(seen)

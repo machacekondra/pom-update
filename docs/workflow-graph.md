@@ -44,7 +44,6 @@ declared here**, so adding a field to the state means adding it to the schema.
 | `pipeline` | `dict` | Per-case paths and dependency coordinates (see below) |
 | `breakingUpdate` | `dict` | The BUMP record, or a synthetic one for the CLI |
 | `maxAttempts` | `int` | Repair attempts before giving up |
-| `pipelineName` | `str` | The prompting strategy, resolved once by whoever started the case. Read with `config.flags_for(state)`; absent falls back to `$PIPELINE`. Carries runtime downgrades, such as the CLI dropping the API diff when there is no jar to compare |
 
 ### Build mode
 
@@ -81,7 +80,7 @@ Built by the caller, not by the graph:
 | `outPutPatchFolder` | Root for patch folders and checkpoints |
 | `logFilePath` | Initial failure log (copied into state by `_initial_state`) |
 | `dockerImage` | Initial image (copied into state by `_initial_state`) |
-| `libraryName`, `baseVersion`, `newVersion` | Used in the FIX_YOU prompt |
+| `libraryName`, `baseVersion`, `newVersion` | Written by the evaluation harness as provenance; the graph does not read them |
 | `m2FolderPath`, `branch` | Batch runner only |
 
 ## Nodes
@@ -141,7 +140,6 @@ Produced by `maven.classify_log`, which scans the log for the **first** match in
 | --- | --- |
 | `BUILD_SUCCESS` | The rebuild passed |
 | `NOT_REPAIRED` | No errors to work on, or the model's patch was identical to the original |
-| `NOT_APIDIFF` | API-diff pipeline, but no API change explains the errors |
 | `ERROR_MODEL_RESPONSE` | No fenced Java block in the model's reply |
 | `UNKNOWN_FAILURE` | No pattern matched the log |
 | `REPAIR_ERROR` | A repair node raised |

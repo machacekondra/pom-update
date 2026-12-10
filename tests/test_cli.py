@@ -198,13 +198,14 @@ class TestPreflight:
         assert _missing_llm_config() is None
 
 
-class TestTheResolvedPipelineReachesTheGraph:
-    """A runtime downgrade has to be recorded, not just announced.
+class TestStagingTheJarsForTheApiDiff:
+    """The API diff is best effort, so nothing here may be fatal.
 
-    `update-workflow fix` printed "continuing without API diff" and then
-    continued with it: the repair called `PipelineFlags.from_env()` again,
-    got api_diff back, and ran the Spoon helper against jars that were never
-    staged. The resolved pipeline now travels in the state.
+    It used to be opt-in through an `*_API_DIFF` pipeline, and the CLI
+    printed "continuing without API diff" without actually turning it off --
+    the repair re-read PIPELINE from the environment and ran the helper
+    against jars that were never staged. There is one pipeline now: stage
+    the jars when there are jars to stage, and repair either way.
     """
 
     @pytest.fixture
@@ -229,50 +230,52 @@ class TestTheResolvedPipelineReachesTheGraph:
                 log_path.write_text("COMPILATION ERROR", encoding="utf-8")
                 return BuildResult(log_path=log_path)
 
-        recorded = {}
+        seen = {"resolve_jars": 0, "state": None}
 
         class FakeGraph:
             def invoke(self, state, config=None):
-                recorded["state"] = state
+                seen["state"] = state
                 return {"attempts": []}
 
         monkeypatch.setattr("update_workflow.builders.LocalBuilder", FakeBuilder)
         monkeypatch.setattr(cli, "classify_log", lambda _path: "COMPILATION_FAILURE")
         monkeypatch.setattr(cli, "build_graph", lambda *a, **k: FakeGraph())
 
-        def run(bump, *, jars=object(), pipeline="BASELINE_API_DIFF"):
-            monkeypatch.setenv("PIPELINE", pipeline)
+        def run(bump, *, jars=object()):
+            def fake_resolve(*a, **k):
+                seen["resolve_jars"] += 1
+                return jars
+
             monkeypatch.setattr(cli, "detect_bump", lambda *a, **k: bump)
-            monkeypatch.setattr(cli, "resolve_jars", lambda *a, **k: jars)
+            monkeypatch.setattr(cli, "resolve_jars", fake_resolve)
             args = cli._parser().parse_args(["fix", "-C", str(project)])
-            cli._run_fix(args)
-            return recorded["state"]
+            seen["exit"] = cli._run_fix(args)
+            return seen
 
         return run
 
-    def test_a_bom_bump_downgrades_because_there_is_no_jar(self, driver):
-        bump = DependencyBump("com.example", "bom", "1.0", "2.0", kind="bom")
+    def test_a_dependency_bump_stages_both_jars(self, driver):
+        seen = driver(DependencyBump("com.example", "lib", "1.0", "2.0"))
 
-        assert driver(bump)["pipelineName"] == "BASELINE"
+        assert seen["resolve_jars"] == 1
+        assert seen["state"] is not None
 
-    def test_unresolvable_jars_downgrade(self, driver):
-        bump = DependencyBump("com.example", "lib", "1.0", "2.0")
+    def test_a_bom_bump_does_not_try_there_is_no_jar(self, driver, capsys):
+        seen = driver(DependencyBump("com.example", "bom", "1.0", "2.0", kind="bom"))
 
-        assert driver(bump, jars=None)["pipelineName"] == "BASELINE"
+        assert seen["resolve_jars"] == 0
+        assert "no jar to diff" in capsys.readouterr().out
+        assert seen["state"] is not None
 
-    def test_the_modifiers_survive_the_downgrade(self, driver):
-        bump = DependencyBump("com.example", "lib", "1.0", "2.0")
+    def test_unresolvable_jars_still_reach_the_repair(self, driver, capsys):
+        """Best effort: no jars means a plain prompt, not a dead case."""
+        seen = driver(DependencyBump("com.example", "lib", "1.0", "2.0"), jars=None)
 
-        state = driver(bump, jars=None, pipeline="BASELINE_COT_API_DIFF_BUGGY")
+        assert "without the API diff" in capsys.readouterr().out
+        assert seen["state"] is not None
 
-        assert state["pipelineName"] == "BASELINE_COT_BUGGY"
+    def test_the_state_carries_no_pipeline(self, driver):
+        """One pipeline, so nothing selects between them any more."""
+        seen = driver(DependencyBump("com.example", "lib", "1.0", "2.0"))
 
-    def test_resolvable_jars_keep_the_api_diff(self, driver):
-        bump = DependencyBump("com.example", "lib", "1.0", "2.0")
-
-        assert driver(bump)["pipelineName"] == "BASELINE_API_DIFF"
-
-    def test_a_pipeline_without_the_diff_is_recorded_as_is(self, driver):
-        bump = DependencyBump("com.example", "lib", "1.0", "2.0")
-
-        assert driver(bump, pipeline="BASELINE_COT")["pipelineName"] == "BASELINE_COT"
+        assert "pipelineName" not in seen["state"]

@@ -1,12 +1,19 @@
-"""Prompt construction and response extraction."""
+"""Prompt construction and response extraction.
+
+One prompt. There used to be nine, switched by a `PIPELINE` environment
+variable: three prompt-wording experiments (chain-of-thought, quoting the
+failing line, and an alternative phrasing) crossed with whether to include
+the API diff. The wording experiments were never measured -- no benchmark
+data was ever produced -- and they belong to the question "which prompt is
+best", not to the tool. The API diff was never a prompt variant at all: it is
+a capability, used here whenever the analysis can be produced.
+"""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
-
-from .config import PipelineFlags
 
 
 def _api_change_type(api_type: str) -> str:
@@ -40,21 +47,17 @@ def _api_change_type(api_type: str) -> str:
 class PromptContext:
     """Everything any prompt is built from.
 
-    Data, not switches. `api_changes` carries the API information when it was
-    asked for *and* obtained, and is None otherwise -- so "do we have API
-    information" and "does the prompt mention API information" cannot
-    disagree. They used to: `make_prompt` took an `api_diff` flag and an
+    Data, not switches. `api_changes` carries the API information when the
+    Spoon/japicmp analysis produced some, and is None otherwise -- so "do we
+    have API information" and "does the prompt mention API information"
+    cannot disagree. They used to: the builder took an `api_diff` flag and an
     `api_result` that could be None independently of it, and the combination
     emitted "The new library version includes these changes:" followed by
     nothing at all.
     """
 
     source: str
-    errors: list[dict[str, Any]]
-    file_name: str = ""
-    library: str = ""
-    base_version: str = ""
-    new_version: str = ""
+    errors: list[dict[str, Any]] = field(default_factory=list)
     api_changes: tuple[str, ...] | None = None
 
 
@@ -80,19 +83,8 @@ def api_change_lines(errors: list[dict[str, Any]]) -> tuple[str, ...]:
     return tuple(lines)
 
 
-def build_prompt(flags: PipelineFlags, context: PromptContext) -> str:
-    """The prompt for this pipeline. The only entry point callers need."""
-    if flags.fix_you:
-        return _fix_you_prompt(context)
-    return _apr_prompt(
-        context,
-        chain_of_thought=flags.chain_of_thought,
-        buggy_lines=flags.buggy_line,
-    )
-
-
-def _apr_prompt(context: PromptContext, *, chain_of_thought: bool = False,
-                buggy_lines: bool = False) -> str:
+def build_prompt(context: PromptContext) -> str:
+    """The repair prompt. Richer when API changes are available."""
     source, errors = context.source, context.errors
     api_changes = context.api_changes
     header = (
@@ -101,9 +93,6 @@ def _apr_prompt(context: PromptContext, *, chain_of_thought: bool = False,
         "To solve the failure you can only work on the client code."
     )
     source_block = f"the following client code fails:\n```java\n{source}\n```"
-    if buggy_lines:
-        lines = "\n".join(f"```java\n{error.get('lineInCode') or buggy_line_from_source(source, error)}\n```" for error in errors)
-        source_block += f"\nThe error is triggered in these specific lines:\n{lines}"
 
     error_lines: list[str] = []
     seen_errors: set[str] = set()
@@ -135,40 +124,7 @@ def _apr_prompt(context: PromptContext, *, chain_of_thought: bool = False,
         "Update imports when required by the newer dependency version, and avoid unrelated changes.\n"
         "Return only the fixed class."
     )
-    if chain_of_thought:
-        prompt += (
-            "\nBefore the patch, briefly plan the repair inside <repair_strategy> tags. "
-            "Then return the complete fixed class in a fenced java code block."
-        )
     return prompt
-
-
-def _fix_you_prompt(context: PromptContext) -> str:
-    error_text = "\n".join(
-        f"{error.get('errorMessage', '')}\n{error.get('additionalInfo', '')}"
-        for error in context.errors
-    )
-    source = context.source
-    return (
-        f"Due to an update of Library {context.library} from version "
-        f"{context.base_version} to version {context.new_version}, "
-        f"the code in file {context.file_name} below is causing errors.\n\n"
-        f"Here is the error message:\n{error_text}\n\n"
-        "Update the provided code to fix this error. Focus only on updates that do not "
-        "change the code's functionality and are related to the library version update.\n\n"
-        "Reply in this format:\n"
-        "1. The full updated code in a fenced java code block. Keep unchanged code and "
-        "do not use placeholders.\n"
-        "2. An explanation of the changes.\n\n"
-        f"Provided code:\n```java\n{source}\n```\n\nYour response:"
-    )
-
-
-def buggy_line_from_source(source: str, error: dict[str, Any]) -> str:
-    try:
-        return source.splitlines()[int(error["clientLinePosition"]) - 1].strip()
-    except (IndexError, ValueError, KeyError):
-        return ""
 
 
 #: A block that declares a type is the class; a block that declares none is a

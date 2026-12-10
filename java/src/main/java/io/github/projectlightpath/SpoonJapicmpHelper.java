@@ -46,7 +46,6 @@ public final class SpoonJapicmpHelper {
         Path clientFolder = Path.of(requiredString(request, "clientFolder"));
         Path oldJar = Path.of(requiredString(request, "oldJarPath"));
         Path newJar = Path.of(requiredString(request, "newJarPath"));
-        String pipeline = requiredString(request, "pipeline");
 
         MavenErrorLog errorLog = createErrorLog(request);
         ApiMetadata oldApi = new ApiMetadata(oldJar.getFileName().toString(), oldJar);
@@ -55,7 +54,7 @@ public final class SpoonJapicmpHelper {
         Client client = new Client(clientFolder);
         client.setClasspath(List.of(oldJar));
         SpoonUtilities spoon = new SpoonUtilities(client);
-        SpoonConstructExtractor extractor = new SpoonConstructExtractor(errorLog, analyzer, spoon, pipeline);
+        SpoonConstructExtractor extractor = new SpoonConstructExtractor(errorLog, analyzer, spoon);
         Map<String, Set<DetectedFileWithErrors>> detected = extractor.extractCausingConstructs();
 
         Map<String, Object> files = new LinkedHashMap<>();

@@ -71,8 +71,7 @@ def test_the_write_lands_before_the_lock_is_released(tmp_path, monkeypatch):
 def test_cost_file_name_survives_missing_env(monkeypatch):
     """Resolving this in the class body made importing the module crash."""
     monkeypatch.delenv("LLM", raising=False)
-    monkeypatch.delenv("PIPELINE", raising=False)
-    assert LLMResolver().file_path == "costs_unknown-model_unknown-pipeline.json"
+    assert LLMResolver().file_path == "costs_unknown-model.json"
 
 
 def test_known_model_counts_completion_cost_once():

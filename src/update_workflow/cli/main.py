@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..config import PipelineFlags, load_config
+from ..config import load_config
 from ..graph import build_graph
 from ..maven import classify_log
 from ..process import run
@@ -186,30 +186,22 @@ def _run_fix(args: argparse.Namespace) -> int:
             return 0
         print(category)
 
-        # Resolved once, here, and carried in the state. Printing "continuing
-        # without API diff" was not enough on its own: the repair re-read
-        # PIPELINE from the environment, so it continued *with* the diff and
-        # ran the helper against jars that were never staged.
-        flags = PipelineFlags.from_env()
-        if flags.api_diff:
-            if bump.kind != "dependency":
-                # A parent or an imported BOM is packaging, not code: there is
-                # no jar whose API could have changed. It still names the
-                # version move for the prompt.
-                print(f"a {bump.kind} bump has no jar to diff; "
-                      "continuing without API diff")
-                flags = flags.without_api_diff()
-            elif resolve_jars(bump, sandbox.parent, settings) is None:
-                print("could not resolve both jars; continuing without API diff")
-                flags = flags.without_api_diff()
+        # Stage both jars beside the project so the Spoon/japicmp analysis can
+        # run. Best effort: the repair uses the API diff when it is there and
+        # the plain prompt when it is not, so neither branch below is fatal.
+        if bump.kind != "dependency":
+            # A parent or an imported BOM is packaging, not code: there is no
+            # jar whose API could have changed. It still names the version
+            # move for the prompt.
+            print(f"a {bump.kind} bump has no jar to diff; "
+                  "repairing without the API diff")
+        elif resolve_jars(bump, sandbox.parent, settings) is None:
+            print("could not resolve both jars; repairing without the API diff")
 
         state: dict[str, Any] = {
             "pipeline": {
                 "clientFolder": str(sandbox),
                 "outPutPatchFolder": str(workspace / "patches"),
-                "libraryName": bump.group_id,
-                "baseVersion": bump.previous_version,
-                "newVersion": bump.new_version,
             },
             "breakingUpdate": {
                 "breakingCommit": "local",
@@ -220,7 +212,6 @@ def _run_fix(args: argparse.Namespace) -> int:
                     "newVersion": bump.new_version,
                 },
             },
-            "pipelineName": flags.name,
             "buildMode": "local",
             "mavenSettings": str(settings) if settings else None,
             "dockerImage": "",

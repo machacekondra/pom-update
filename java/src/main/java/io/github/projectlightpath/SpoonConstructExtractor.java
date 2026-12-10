@@ -24,14 +24,12 @@ public class SpoonConstructExtractor {
     private final MavenErrorLog mavenErrorLog;
     private final JApiCmpAnalyze japicmpAnalyzer;
     private final SpoonUtilities spoonUtilities;
-    private final String pipeline;
 
 
-    public SpoonConstructExtractor(MavenErrorLog mavenErrorLog, JApiCmpAnalyze japicmpAnalyzer, SpoonUtilities spoonUtilities, String pipeline) {
+    public SpoonConstructExtractor(MavenErrorLog mavenErrorLog, JApiCmpAnalyze japicmpAnalyzer, SpoonUtilities spoonUtilities) {
         this.mavenErrorLog = mavenErrorLog;
         this.japicmpAnalyzer = japicmpAnalyzer;
         this.spoonUtilities = spoonUtilities;
-        this.pipeline = pipeline;
     }
 
 

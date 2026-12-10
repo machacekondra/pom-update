@@ -9,7 +9,7 @@ These pages explain how it is put together and why.
 | [Architecture](architecture.md) | Components, process boundaries, the path a case takes end to end |
 | [Workflow graph](workflow-graph.md) | LangGraph nodes, state schema, routing rules, failure categories, checkpointing |
 | [Repair strategies](repairs.md) | What each of the three repair nodes actually does |
-| [Pipelines and prompts](pipelines-and-prompts.md) | `PIPELINE` flags, prompt construction, response extraction |
+| [The prompt](pipelines-and-prompts.md) | Prompt construction, the API diff, response extraction |
 | [LLM layer](llm-layer.md) | Provider dispatch, the subprocess boundary, cost accounting |
 | [Java helper](java-helper.md) | The Spoon/japicmp process, its JSON protocol, building it |
 | [Local CLI](cli.md) | `update-workflow fix`: detection, sandboxing, applying the patch |

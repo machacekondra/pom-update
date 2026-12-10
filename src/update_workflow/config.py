@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from dotenv import load_dotenv
 
@@ -37,97 +35,6 @@ def working_directory() -> Path:
     an installed package it is wherever the user invoked the tool.
     """
     return CHECKOUT_ROOT or Path.cwd()
-
-
-@dataclass(frozen=True)
-class PipelineFlags:
-    """What a PIPELINE name actually switches on.
-
-    The name used to be decoded by substring checks (`"COT" in name`,
-    `"API_DIFF" in name`) scattered across prompt building, repair and batch
-    code. Nothing validated it, so a typo like BASLINE_API_DIFF silently ran
-    as plain baseline and produced quietly wrong results. Parse it once,
-    reject anything unrecognised.
-    """
-
-    name: str
-    api_diff: bool = False
-    chain_of_thought: bool = False
-    buggy_line: bool = False
-    fix_you: bool = False
-
-    #: Every pipeline the prompt code knows how to build.
-    KNOWN = {
-        "BASELINE": {},
-        "BASELINE_BUGGY": {"buggy_line": True},
-        "BASELINE_COT": {"chain_of_thought": True},
-        "BASELINE_COT_BUGGY": {"chain_of_thought": True, "buggy_line": True},
-        "BASELINE_API_DIFF": {"api_diff": True},
-        "BASELINE_API_DIFF_BUGGY": {"api_diff": True, "buggy_line": True},
-        "BASELINE_COT_API_DIFF": {"api_diff": True, "chain_of_thought": True},
-        "BASELINE_COT_API_DIFF_BUGGY": {
-            "api_diff": True, "chain_of_thought": True, "buggy_line": True,
-        },
-        "FIX_YOU": {"fix_you": True},
-    }
-
-    @classmethod
-    def parse(cls, name: str) -> PipelineFlags:
-        key = (name or "").strip().upper()
-        if key not in cls.KNOWN:
-            raise ValueError(
-                f"Unknown PIPELINE {name!r}. Expected one of: "
-                + ", ".join(sorted(cls.KNOWN))
-            )
-        return cls(name=key, **cls.KNOWN[key])
-
-    @classmethod
-    def from_env(cls) -> PipelineFlags:
-        return cls.parse(os.getenv("PIPELINE", "BASELINE"))
-
-    #: The flags each name switches on, as a set, for the reverse lookup.
-    @classmethod
-    def _named(cls, enabled: frozenset[str]) -> str | None:
-        return {frozenset(settings): name
-                for name, settings in cls.KNOWN.items()}.get(enabled)
-
-    def without_api_diff(self) -> PipelineFlags:
-        """The same strategy with the API diff dropped.
-
-        For when the diff was asked for but cannot be produced: a parent or
-        BOM bump has no jar whose API could have changed, and a dependency
-        bump whose jars will not resolve has nothing to compare. The CLI used
-        to print "continuing without API diff" and continue *with* it,
-        because the flag was re-read from the environment further down and
-        nothing it printed could change that.
-        """
-        if not self.api_diff:
-            return self
-        enabled = frozenset(
-            flag for flag in ("chain_of_thought", "buggy_line", "fix_you")
-            if getattr(self, flag)
-        )
-        name = self._named(enabled)
-        return PipelineFlags(
-            name=name or f"{self.name}_WITHOUT_API_DIFF",
-            api_diff=False,
-            chain_of_thought=self.chain_of_thought,
-            buggy_line=self.buggy_line,
-            fix_you=self.fix_you,
-        )
-
-
-def flags_for(state: dict[str, Any]) -> PipelineFlags:
-    """The pipeline this run resolved to, not whatever the environment says.
-
-    Resolved once, by whoever starts the case, and carried in the state. It
-    used to be re-derived with `from_env()` at three separate points -- the
-    repair, the CLI and the Spoon bridge -- so a decision made at one of them
-    was invisible to the other two, and a runtime downgrade had nowhere to
-    live.
-    """
-    name = state.get("pipelineName")
-    return PipelineFlags.parse(name) if name else PipelineFlags.from_env()
 
 
 def env_file(start: str | Path | None = None) -> Path | None:

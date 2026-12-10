@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
 
-from ..config import flags_for
 from ..builders import builder_for
 from ..git import commit_changes, new_branch
 from ..llm.invoke import request_model
@@ -16,6 +16,27 @@ from ..process import run
 from ..prompts import PromptContext, api_change_lines, build_prompt, extract_class
 from ..spoon import extract_spoon_japicmp
 from ._common import prepare
+
+
+LOG = logging.getLogger("update_workflow.repairs.compilation")
+
+
+def _api_analysis(state: dict[str, Any]) -> dict[str, Any] | None:
+    """The Spoon/japicmp analysis, or None if it could not be produced.
+
+    Best effort, not opt-in. It used to run only under an `*_API_DIFF`
+    pipeline, and then a file japicmp had nothing to say about returned the
+    terminal category `NOT_APIDIFF` and killed the case -- sensible when the
+    point was to score only the cases the diff explains, wrong for a tool
+    that is meant to repair the build. Now the extra information is used when
+    it is there and the plain prompt is used when it is not.
+    """
+    try:
+        return extract_spoon_japicmp(state) or None
+    except Exception as error:  # noqa: BLE001 - any failure means "no diff"
+        LOG.info("Continuing without the API diff: %s", error)
+        LOG.debug("API diff traceback", exc_info=True)
+        return None
 
 
 def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
@@ -37,8 +58,7 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         previous_category = category
         new_branch(project, f"repair_direct_compilation_failure_{prior_attempt}")
 
-    flags = flags_for(state)
-    api_result = extract_spoon_japicmp(state) if flags.api_diff else None
+    api_result = _api_analysis(state)
     error_map = api_result.get("files", {}) if api_result else parse_maven_errors(log_path)
     if not error_map:
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
@@ -56,19 +76,13 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         source_path = source_file(project, error_path)
         if not source_path.is_file():
             raise FileNotFoundError(f"Could not find source file for Maven error {error_path}: {source_path}")
-        if flags.api_diff and not any(error.get("apiChanges") for error in errors):
-            return {"failureCategory": "NOT_APIDIFF", "previousFailureCategory": previous_category}
 
         original = source_path.read_text(encoding="utf-8", errors="replace")
-        prompt = build_prompt(flags, PromptContext(
+        prompt = build_prompt(PromptContext(
             source=original,
             errors=errors,
-            file_name=source_path.name,
-            library=pipeline.get("libraryName", ""),
-            base_version=pipeline.get("baseVersion", ""),
-            new_version=pipeline.get("newVersion", ""),
-            # Present only when the helper actually ran and returned
-            # something, so the prompt cannot advertise an empty list.
+            # Present only when the analysis ran and found something, so the
+            # prompt cannot advertise an empty list.
             api_changes=api_change_lines(errors) if api_result else None,
         ))
         # Keyed on the full path, not the base name: two same-named classes
@@ -112,10 +126,8 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     post_state = {**state, "logFilePath": str(new_log_path)}
     if built.docker_image:
         post_state["dockerImage"] = built.docker_image
-    if flags.api_diff:
-        post_errors = extract_spoon_japicmp(post_state).get("files", {})
-    else:
-        post_errors = parse_maven_errors(new_log_path)
+    post_api = _api_analysis(post_state)
+    post_errors = post_api.get("files", {}) if post_api else parse_maven_errors(new_log_path)
     store_errors(patch_folder, "postfix", post_errors)
     delta: dict[str, Any] = {
         "failureCategory": classify_log(new_log_path),

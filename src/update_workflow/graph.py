@@ -47,7 +47,6 @@ HANDLED_CATEGORIES = REPAIRABLE_CATEGORIES | UNIMPLEMENTED_CATEGORIES
 TERMINAL_CATEGORIES = {
     "BUILD_SUCCESS",
     "NOT_REPAIRED",
-    "NOT_APIDIFF",
     "ERROR_MODEL_RESPONSE",
     "UNKNOWN_FAILURE",
     "REPAIR_ERROR",
@@ -65,10 +64,6 @@ class RepairState(TypedDict, total=False):
     pipeline: dict[str, Any]
     breakingUpdate: dict[str, Any]
     maxAttempts: int
-    # The prompting strategy, resolved once by whoever started the case.
-    # Absent falls back to $PIPELINE; present wins, which is how the CLI
-    # records a runtime downgrade such as "no jars, so no API diff".
-    pipelineName: str
     # How to rebuild. Keys absent from this schema are dropped by LangGraph,
     # so the build mode has to be declared here or every rebuild falls back
     # to Docker -- including the ones the local CLI starts.

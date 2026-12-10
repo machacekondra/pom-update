@@ -28,7 +28,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from update_workflow.config import PipelineFlags, subprocess_env
+from update_workflow.config import subprocess_env
 
 
 #: Repository root. The evaluation harness lives beside the package it
@@ -171,19 +171,25 @@ def _copy_project_from_container(container: str, project_path: str, target_folde
     _docker(["cp", f"{container}:{docker_source}/.", str(target)])
 
 
-def _prepare_case_files(update: dict[str, Any], case_folder: Path, flags: PipelineFlags) -> None:
+def _prepare_case_files(update: dict[str, Any], case_folder: Path) -> None:
     dependency = update["updatedDependency"]
     artifact = dependency["dependencyArtifactID"]
     old_jar = f"{artifact}-{dependency['previousVersion']}.jar"
     new_jar = f"{artifact}-{dependency['newVersion']}.jar"
 
-    if flags.api_diff:
+    # The previous version's jar, for the API diff. Staged for every case
+    # now that the diff is used whenever it can be produced rather than only
+    # under an *_API_DIFF pipeline. Best effort: a case whose pre-commit
+    # image will not come down still runs, on the plain prompt.
+    try:
         old_image = _image_from_command(update.get("preCommitReproductionCommand"))
         old_container = _container_for_image(old_image)
         try:
             _copy_jar_from_container(old_container, old_jar, case_folder)
         finally:
             _docker(["rm", "--force", old_container], check=False)
+    except Exception as error:  # noqa: BLE001 - no old jar means no API diff
+        LOG.warning("No API diff for this case: could not stage %s (%s)", old_jar, error)
 
     breaking_image = _image_from_command(update.get("breakingUpdateReproductionCommand"))
     new_container = _container_for_image(breaking_image)
@@ -401,7 +407,7 @@ def _case_request(update: dict[str, Any], projects_path: Path,
     case_folder.mkdir(parents=True, exist_ok=True)
 
     if not any(case_folder.iterdir()):
-        _prepare_case_files(update, case_folder, PipelineFlags.from_env())
+        _prepare_case_files(update, case_folder)
 
     project_name = Path(str(update["project"]))
     project = project_name if project_name.is_absolute() else case_folder / project_name
@@ -534,8 +540,6 @@ def main() -> int:
     specific_files = [
         item.strip() for item in os.getenv("SPECIFIC_FILE", "").split(",") if item.strip()
     ]
-    # Parsed early so a bad PIPELINE fails before any Docker work.
-    pipeline_name = PipelineFlags.from_env().name
     max_attempts = int(os.getenv("MAX_ATTEMPT", "3"))
     worker_count = max(1, int(os.getenv("BATCH_WORKERS", "4")))
     python_executable = os.getenv("PYTHON_EXECUTABLE") or sys.executable
@@ -563,8 +567,8 @@ def main() -> int:
     )
 
     LOG.info(
-        "Starting LangGraph batch: pipeline=%s model=%s cases=%d workers=%d",
-        pipeline_name, model_name, len(selected), worker_count,
+        "Starting LangGraph batch: model=%s cases=%d workers=%d",
+        model_name, len(selected), worker_count,
     )
     # Printed because the model name picks the output tree. A typo in LLM is
     # not an error -- it just quietly starts a second, empty results file

@@ -96,7 +96,7 @@ record built by `pricing.usage_for` — and `client._record` is the single place
 that writes it. A provider that could not report usage sets `None` and records
 nothing, rather than a zeroed row that would read as a free call.
 
-Each call appends to `costs_<model>_<pipeline>.json` in the working directory
+Each call appends to `costs_<model>.json` in the working directory
 (the repository root, since children run with `cwd=ROOT`). The path is computed
 on demand by `_cost_file_path` — computing it in the class body made importing
 the module raise `AttributeError` whenever `LLM` happened to be unset.

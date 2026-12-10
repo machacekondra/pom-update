@@ -41,7 +41,6 @@ and the run is a no-op. See
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `PIPELINE` | `BASELINE` | Prompting strategy; see [the full list](pipelines-and-prompts.md#pipelineflags). An unrecognised value raises |
 | `MAX_ATTEMPT` | `3` | Repair attempts per case; also the CLI's `--max-attempts` default |
 | `CHECKPOINT` | `true` | Resume cases from `output/<model>/<commit>/checkpoint.sqlite` |
 | `MAVEN_SETTINGS` | *(unset)* | `settings.xml` for the CLI, equivalent to `--settings` |
@@ -101,7 +100,7 @@ output/<model>/result_repair_<model>.json   results, keyed by breaking commit
 output/<model>/incomplete_<model>.json      cases that reached no verdict
 output/<model>/<commit>/checkpoint.sqlite   LangGraph checkpoint
 output/<model>/<commit>/patches/patchN/     prompts, responses, diffs, logs
-costs_<model>_<pipeline>.json               token/cost accounting (see below)
+costs_<model>.json                          token/cost accounting (see below)
 ```
 
 Read the first two with `python -m evaluation.report`.
@@ -118,7 +117,6 @@ its patch folder into a temp workspace that is deleted when it exits.
 LLM_TYPE=openai
 LLM=gpt-6-luna
 API_KEY=sk-…
-PIPELINE=BASELINE
 MAX_ATTEMPT=3
 ```
 

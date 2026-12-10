@@ -300,3 +300,57 @@ def test_the_java_version_repair_refuses_local_mode_instead_of_using_docker(case
 
     with pytest.raises(RuntimeError, match="local build mode cannot do"):
         java_version.repair_java_version(state)
+
+
+class TestTheApiDiffIsBestEffort:
+    """It used to be opt-in, and fatal when it found nothing.
+
+    Under an `*_API_DIFF` pipeline a file japicmp had nothing to say about
+    returned the terminal category `NOT_APIDIFF` and killed the case. That is
+    sensible when the point is to score only the cases the diff explains, and
+    wrong for a tool meant to repair the build. The analysis now runs when it
+    can and the repair proceeds either way.
+    """
+
+    def test_a_helper_failure_does_not_stop_the_repair(self, case, stub, monkeypatch):
+        state, project, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+        monkeypatch.setattr(compilation, "extract_spoon_japicmp",
+                            lambda _state: (_ for _ in ()).throw(RuntimeError("no jar")))
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "BUILD_SUCCESS"
+        assert "renamedMethod" in (project / "src/main/java/com/example/Client.java").read_text()
+
+    def test_a_file_with_no_api_change_is_still_repaired(self, case, stub, monkeypatch):
+        """This is the case that used to return NOT_APIDIFF and stop."""
+        state, project, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+        # The helper ran and resolved the errors, but attached no apiChanges.
+        monkeypatch.setattr(compilation, "extract_spoon_japicmp", lambda s: {
+            "files": {"/project/src/main/java/com/example/Client.java": [
+                {"errorMessage": "[ERROR] cannot find symbol",
+                 "additionalInfo": "", "clientLinePosition": "5"}
+            ]}
+        })
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "BUILD_SUCCESS"
+        assert "NOT_APIDIFF" not in str(delta)
+
+    def test_api_changes_reach_the_prompt_without_being_asked_for(self, case, stub, monkeypatch):
+        state, _, _ = case
+        stub["set_model"](f"```java\n{PATCHED}```")
+        monkeypatch.setattr(compilation, "extract_spoon_japicmp", lambda s: {
+            "files": {"/project/src/main/java/com/example/Client.java": [
+                {"errorMessage": "[ERROR] cannot find symbol", "additionalInfo": "",
+                 "clientLinePosition": "5", "constructType": "Method",
+                 "apiChanges": [{"element": "removedMethod", "action": "REMOVED"}]}
+            ]}
+        })
+
+        compilation.repair_compilation(state)
+
+        assert "Method removedMethod has been REMOVED" in stub["prompts"][0]

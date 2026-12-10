@@ -27,7 +27,6 @@ public class SpoonUtilities {
      */
     private CtModel model;
     private Client client;
-    private String pipeline;
 
     public SpoonUtilities(Client client) {
         this.client = client;

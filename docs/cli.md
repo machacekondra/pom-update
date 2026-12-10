@@ -118,7 +118,7 @@ current checkout, `GitRef` reads `git show <ref>:<path>`, behind one
   (`spring-boot-starter-parent` and friends). Same reasoning.
 
 A `bom` or `parent` bump has no jar whose API could have changed, so the
-API-diff pipelines skip jar resolution for them and fall back to a prompt
+Jar resolution is skipped for them and the repair falls back to a prompt
 without API-diff information. The version move still reaches the prompt.
 
 ### Known gaps

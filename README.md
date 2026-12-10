@@ -11,7 +11,7 @@ LLM calls and patch application. A single Java helper is invoked only when an
 API-diff repair needs Spoon and japicmp.
 
 Technical documentation lives in [`docs/`](docs/README.md): architecture, the
-workflow graph, repair strategies, prompting pipelines, the LLM layer, the Java
+workflow graph, repair strategies, the prompt, the LLM layer, the Java
 helper, the benchmark runner, the CLI, configuration and development notes.
 
 ## Requirements
@@ -82,8 +82,9 @@ rebuild after each repair attempt, and the jar downloads for the API diff:
 update-workflow fix --settings ~/.m2/corp-settings.xml
 ```
 
-Baseline repair does not need Java at runtime; only the `*_API_DIFF` pipelines
-invoke the helper.
+Java is optional at runtime: with the helper jar built, the repair prompt
+carries a Spoon/japicmp diff of the dependency's API; without it, the repair
+runs on the Maven errors alone.
 
 ### Measuring it
 
@@ -110,7 +111,7 @@ src/update_workflow/      the workflow package
   graph.py                LangGraph state machine
   cli/                    `update-workflow fix` for a local checkout
   builders.py             local Maven vs Docker build strategies
-  config.py               environment and PIPELINE flags
+  config.py               environment, .env discovery, subprocess env
   maven.py                log classification and error extraction
   docker.py  git.py       image/container and checkout operations
   prompts.py  patches.py  prompt building, patch-folder bookkeeping
@@ -171,7 +172,6 @@ All settings come from `.env`; see `.env.example` for the full list.
 | `BENCHMARK_PATH` | `benchmark` | Directory of BUMP case JSON records |
 | `SPECIFIC_FILE` | *(empty)* | Comma-separated breaking commits to process |
 | `APIDIFF_FILE` | *(empty)* | Case list used when `SPECIFIC_FILE` is unset |
-| `PIPELINE` | `BASELINE` | Prompt pipeline; `*_API_DIFF` variants use the Java helper |
 | `MAX_ATTEMPT` | `3` | Repair attempts per case |
 | `BATCH_WORKERS` | `4` | Cases processed in parallel |
 | `COMMAND_TIMEOUT` | `3600` | Per-child-process ceiling, in seconds |
