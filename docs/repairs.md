@@ -44,7 +44,8 @@ exercises.
      return `NOT_APIDIFF`. The case is out of scope for this pipeline.
    - Build the prompt (`make_fix_you_prompt` for `FIX_YOU`, else `make_prompt`).
    - Call the model through `llm/invoke.request_model` — a subprocess.
-   - `extract_class` the fenced Java block. None → `ERROR_MODEL_RESPONSE`.
+   - `extract_class` the fenced Java block that declares a type. None →
+     `ERROR_MODEL_RESPONSE`.
    - Write everything to the patch folder, `diff -w -t` original against
      updated, and copy over the source only if the diff is non-empty.
 5. **Nothing changed** across all files → `NOT_REPAIRED`.

@@ -123,13 +123,24 @@ Both error lines and API lines are de-duplicated.
 
 ## Extracting the patch
 
-`prompts.extract_class(response, flags)` pulls fenced ```` ```java ```` blocks
-out of the reply.
+`prompts.extract_class(response)` pulls fenced ```` ```java ```` blocks out of
+the reply and picks by **what a block contains**, not where it sits:
 
-- No block → `None`, which the repair turns into `ERROR_MODEL_RESPONSE`.
-- `buggy_line` **and** `api_diff` → the **last** block. Those prompts put
-  example snippets before the answer, so the final block is the patch.
-- Otherwise → the **first** block.
+- No block at all → `None`, which the repair turns into `ERROR_MODEL_RESPONSE`.
+- Otherwise, the **last** block that declares a type (`class`, `interface`,
+  `enum`, `record`, `@interface`). A reply that shows "before" and then
+  "after" means the after.
+- If no block declares one, the **last** block, rather than `None` — a false
+  negative in that check must not turn a repair that would have worked into a
+  terminal failure.
+
+It does not take the pipeline flags. It used to: the first block, except under
+`buggy_line and api_diff`, which took the last. Neither condition has any
+bearing on where the class landed, and the chain-of-thought prompts ask for a
+plan *before* the patch — so a plan that quoted a line put that snippet first,
+and three of the four CoT pipelines wrote the snippet over the source file.
+The compile error that followed was then scored against the prompting strategy
+under test.
 
 The raw reply is kept at `responses/<File>_model_response.txt` and the
 extracted class at `responses/<File>_response.txt`, so a bad extraction can be

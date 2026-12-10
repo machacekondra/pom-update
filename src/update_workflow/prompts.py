@@ -123,10 +123,31 @@ def buggy_line_from_source(source: str, error: dict[str, Any]) -> str:
         return ""
 
 
-def extract_class(response: str, flags: PipelineFlags) -> str | None:
-    matches = re.findall(r"```java(.*?)```", response, re.DOTALL)
-    if not matches:
+#: A block that declares a type is the class; a block that declares none is a
+#: snippet the model quoted while explaining itself.
+TYPE_DECLARATION = re.compile(r"\b(?:class|interface|enum|record)\s+\w+")
+
+CODE_BLOCK = re.compile(r"```java(.*?)```", re.DOTALL)
+
+
+def extract_class(response: str) -> str | None:
+    """The complete class from a model reply, or None if there is not one.
+
+    Chosen by what a block contains, not by where it sits or which pipeline
+    asked for it. The old rule took the first block, except under
+    `buggy_line and api_diff`, where it took the last -- a condition with no
+    bearing on where the class actually landed. The chain-of-thought prompts
+    ask for a plan *before* the patch, so a plan that quoted a line put that
+    snippet first; three of the four CoT pipelines then wrote the snippet
+    over the source file and scored the resulting compile error against the
+    prompting strategy under test.
+    """
+    blocks = [block.strip() for block in CODE_BLOCK.findall(response)]
+    if not blocks:
         return None
-    if flags.buggy_line and flags.api_diff:
-        return matches[-1].strip()
-    return matches[0].strip()
+    declarations = [block for block in blocks if TYPE_DECLARATION.search(block)]
+    # The last of them: a reply that shows "before" and then "after" means
+    # the after. Falling back to the last block rather than None keeps a
+    # false negative here from turning a working repair into a terminal
+    # ERROR_MODEL_RESPONSE -- the failure mode this change exists to avoid.
+    return (declarations or blocks)[-1]

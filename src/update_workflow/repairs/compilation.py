@@ -74,7 +74,7 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         response_path = patch_folder / "responses" / f"{file_stem}_model_response.txt"
         response_path.parent.mkdir(parents=True, exist_ok=True)
         response_path.write_text(response, encoding="utf-8")
-        updated_content = extract_class(response, flags)
+        updated_content = extract_class(response)
         if updated_content is None:
             return {"failureCategory": "ERROR_MODEL_RESPONSE", "previousFailureCategory": previous_category}
         (response_path.parent / f"{file_stem}_response.txt").write_text(updated_content, encoding="utf-8")
