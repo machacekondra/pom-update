@@ -7,9 +7,11 @@ precisely these paths.
 
 Every repair starts with `_common.prepare(state)`, which loads configuration
 and runs `git.ensure_repository` on the checkout: `git init` if needed, an
-initial commit if there is no HEAD, then checkout (or create) the
-`original_status` branch. Repairs commit their work on top of that, so the
-pre-repair state is always recoverable from Git.
+initial commit if there is no HEAD, then checkout (or create)
+`original_status` for the first attempt. Later attempts keep the active
+repair branch as their starting point. Each attempt has its own patch folder
+for artifacts. The compilation and test repair nodes store their prompts and
+build logs there.
 
 Returning a *delta* matters: omitting `dockerImage` or `logFilePath` leaves them
 unchanged, which is what the early "nothing to do" exits want.
@@ -18,8 +20,7 @@ unchanged, which is what the early "nothing to do" exits want.
 
 ## Compilation failure
 
-`repairs/compilation.py` — the main path, and the only one the benchmark
-exercises.
+`repairs/compilation.py` handles compiler errors.
 
 ### Steps
 
@@ -27,7 +28,7 @@ exercises.
    `repair_direct_compilation_failure_<attemptNumber-1>`. Staying on the same
    branch across consecutive compilation attempts keeps one branch per repair
    *episode* rather than per attempt.
-2. **Collect errors.** `_api_analysis(state)` runs the
+2. **Collect errors.** `_api_analysis` runs the
    [Java helper](java-helper.md) as a best effort. When it works, its error
    map carries `constructType` and `apiChanges` per error; when it does not,
    `maven.parse_maven_errors(log)` walks the log for `[ERROR] <path>:[line,col]`
@@ -154,10 +155,19 @@ diff than the four values that actually changed.
 
 ---
 
-## Reaching the unreachable branches
+## Test failure
 
-The batch runner only loads records whose `failureCategory` is
-`COMPILATION_FAILURE`, so the Java-version and Werror nodes cannot be reached
-from a batch run even though the graph implements them. They are reachable from
-the CLI (which classifies whatever the local build produced) and from a direct
-`python -m evaluation.case_runner` invocation.
+`repairs/test_failure.py` reads Maven's failed test output, including exception
+details and stack frames. The prompt includes related application sources,
+relevant POMs, and any failing test sources found in the checkout. A follow-up
+to a compilation fix also includes the original build errors when available.
+
+The model can edit application Java files and change existing dependency
+versions in the supplied POMs. Test sources are read-only. The POM check
+protects the requested dependency and rejects changes outside eligible version
+values. The same Maven build runs after the patch, and the result feeds back
+into the graph within the configured attempt budget.
+
+The benchmark accepts cases that start with a compilation or test failure.
+The CLI classifies the initial local build and can start in any supported
+category.

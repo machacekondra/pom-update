@@ -67,10 +67,10 @@ except (OSError, json.JSONDecodeError) as error:
 if record.get("breakingCommit") != expected_commit:
     print("The JSON breakingCommit does not match its filename.", file=sys.stderr)
     sys.exit(1)
-if record.get("failureCategory") != "COMPILATION_FAILURE":
+if record.get("failureCategory") not in ("COMPILATION_FAILURE", "TEST_FAILURE"):
     category = record.get("failureCategory", "missing failureCategory")
     print(
-        f"This batch runner accepts COMPILATION_FAILURE cases; got {category}.",
+        f"This batch runner accepts COMPILATION_FAILURE and TEST_FAILURE cases; got {category}.",
         file=sys.stderr,
     )
     sys.exit(1)

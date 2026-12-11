@@ -99,12 +99,12 @@ def test_unrepaired_case_stops_at_max_attempts(monkeypatch, tmp_path):
 
 
 def test_unimplemented_category_records_one_attempt(monkeypatch, tmp_path):
-    """Regression: TEST_FAILURE used to spin MAX_ATTEMPT times through a
+    """Regression: unsupported failures used to spin MAX_ATTEMPT times through a
     no-op node and log that many phantom failures."""
-    _stub_scaffolding(monkeypatch, tmp_path, category="TEST_FAILURE")
+    _stub_scaffolding(monkeypatch, tmp_path, category="ENFORCER_FAILURE")
 
     final = _invoke(tmp_path, max_attempts=3)
 
     assert len(final["attempts"]) == 1
-    assert final["attempts"][0]["failureCategory"] == "TEST_FAILURE"
+    assert final["attempts"][0]["failureCategory"] == "ENFORCER_FAILURE"
     assert final["attempts"][0]["successful"] is False

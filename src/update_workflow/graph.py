@@ -21,7 +21,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .maven import classify_log
 from .patches import initialize_patch_folder
-from .repairs import repair_compilation, repair_java_version, repair_werror
+from .repairs import repair_compilation, repair_java_version, repair_test_failure, repair_werror
 
 LOG = logging.getLogger("update_workflow.graph")
 
@@ -30,13 +30,13 @@ REPAIRABLE_CATEGORIES = {
     "JAVA_VERSION_FAILURE",
     "WERROR_FAILURE",
     "COMPILATION_FAILURE",
+    "TEST_FAILURE",
 }
 
 # Categories the classifier recognises but nothing repairs yet. These are
 # recorded once and the case stops; routing them to a no-op repair node made
 # the graph spin until MAX_ATTEMPT and logged that many phantom failures.
 UNIMPLEMENTED_CATEGORIES = {
-    "TEST_FAILURE",
     "DEPENDENCY_LOCK_FAILURE",
     "DEPENDENCY_RESOLUTION_FAILURE",
     "ENFORCER_FAILURE",
@@ -56,6 +56,7 @@ REPAIR_NODES: dict[str, str] = {
     "JAVA_VERSION_FAILURE": "repair_java_version",
     "WERROR_FAILURE": "repair_werror",
     "COMPILATION_FAILURE": "repair_compilation",
+    "TEST_FAILURE": "repair_test_failure",
 }
 
 
@@ -105,18 +106,26 @@ def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
     """
 
     def node(state: RepairState) -> dict[str, Any]:
+        LOG.info("Starting repair attempt %d/%d (%s)",
+                 state.get("attemptNumber", 1), state.get("maxAttempts", 1),
+                 state.get("failureCategory", name))
+        attempt_state = state
         try:
-            return repair(state)
+            if state.get("attemptNumber", 1) > 1:
+                # Keep the previous build log and prompt available as evidence.
+                attempt_state = {**state, **initialize(state)}
+            delta = repair(attempt_state)
         except Exception as error:  # noqa: BLE001 - deliberately broad
             # The message is recorded on the attempt either way, so the
             # traceback is operator convenience, not data. Keep it off the
             # console unless asked for.
             LOG.warning("Repair node %s failed: %s", name, error)
             LOG.debug("Repair node %s traceback", name, exc_info=True)
-            return {
+            delta = {
                 "failureCategory": "REPAIR_ERROR",
                 "lastError": f"{name}: {type(error).__name__}: {error}",
             }
+        return {"patchFolder": attempt_state["patchFolder"], **delta}
 
     node.__name__ = name
     return node
@@ -168,10 +177,16 @@ def route_after_repair(state: RepairState) -> str:
     category = state["failureCategory"]
     if category in TERMINAL_CATEGORIES:
         return "finish"
-    if state["attemptNumber"] > state.get("maxAttempts", 1):
+    max_attempts = state.get("maxAttempts", 1)
+    if state["attemptNumber"] > max_attempts:
+        LOG.info("Stopping because the repair attempt limit (%d) was reached", max_attempts)
         return "finish"
-    # A repair can reclassify into a category nothing handles; stop there.
-    return repair_node_for(category) or "finish"
+
+    repair_node = repair_node_for(category)
+    if repair_node is None:
+        LOG.info("Stopping because there is no repair step for %s", category)
+        return "finish"
+    return repair_node
 
 
 def build_graph(checkpointer: Any = None):
@@ -181,6 +196,7 @@ def build_graph(checkpointer: Any = None):
     graph.add_node("repair_java_version", _guarded("repair_java_version", repair_java_version))
     graph.add_node("repair_werror", _guarded("repair_werror", repair_werror))
     graph.add_node("repair_compilation", _guarded("repair_compilation", repair_compilation))
+    graph.add_node("repair_test_failure", _guarded("repair_test_failure", repair_test_failure))
     graph.add_node("record_attempt", record_attempt)
     graph.add_node("record_initial_failure", record_initial_failure)
 

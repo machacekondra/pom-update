@@ -40,15 +40,14 @@ Fields the runner uses:
 | Field | Use |
 | --- | --- |
 | `breakingCommit` | Case identity: folder names, checkpoint thread id, results key |
-| `failureCategory` | **Filter** — only `COMPILATION_FAILURE` records are loaded at all |
+| `failureCategory` | Initial category, currently `COMPILATION_FAILURE` or `TEST_FAILURE` |
 | `project` | Path of the project *inside* the Docker image |
 | `breakingUpdateReproductionCommand` | `docker run <image>` for the broken build |
 | `preCommitReproductionCommand` | `docker run <image>` for the pre-bump build (API-diff only) |
 | `updatedDependency.{dependencyGroupID,dependencyArtifactID,previousVersion,newVersion}` | Jar names and prompt text |
 
-Because of the `failureCategory` filter, the Java-version and Werror repair
-branches are unreachable from a batch run even though the graph implements
-them.
+A rebuild can change the failure category, and the graph can follow the new
+category within the attempt budget.
 
 ## Case selection
 
@@ -229,7 +228,7 @@ end to end:
 
 It validates the filename shape, downloads the record from
 `chains-project/bump`, checks that `breakingCommit` matches the filename and
-that the category is `COMPILATION_FAILURE`, then runs the batch runner with
+that the category is `COMPILATION_FAILURE` or `TEST_FAILURE`, then runs the batch runner with
 `BENCHMARK_PATH`, `SPECIFIC_FILE`, `PROJECTS_PATH` and `OUTPUT_PATH` pointed at
 a run-scoped directory (`single-case-<commit>-<timestamp>-<pid>`), an empty
 exclusion list, and `BATCH_WORKERS=1`.

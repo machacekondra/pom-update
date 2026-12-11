@@ -12,4 +12,7 @@ from ..git import ensure_repository
 def prepare(state: dict[str, Any]) -> None:
     """Load configuration and make sure the checkout is a Git repository."""
     load_config()
-    ensure_repository(Path(state["pipeline"]["clientFolder"]))
+    ensure_repository(
+        Path(state["pipeline"]["clientFolder"]),
+        start_from_original=state.get("attemptNumber", 1) == 1,
+    )

@@ -49,6 +49,7 @@ RESULT_LOCK = threading.Lock()
 #: incomplete file instead: visible to the operator, invisible to selection,
 #: and picked up again by the next run.
 INCONCLUSIVE_CATEGORIES = {"REPAIR_ERROR"}
+BENCHMARK_CATEGORIES = ("COMPILATION_FAILURE", "TEST_FAILURE")
 
 
 def _load_environment() -> None:
@@ -217,7 +218,7 @@ def _load_benchmark(directory: Path) -> list[dict[str, Any]]:
             continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            if record.get("failureCategory") == "COMPILATION_FAILURE":
+            if record.get("failureCategory") in BENCHMARK_CATEGORIES:
                 records.append(record)
         except (OSError, json.JSONDecodeError, AttributeError) as error:
             LOG.warning("Skipping invalid benchmark record %s: %s", path, error)

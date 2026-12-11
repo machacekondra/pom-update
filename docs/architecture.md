@@ -123,7 +123,7 @@ prepends `src/` to `PYTHONPATH` so a plain checkout works without installing.
 **One graph node per repairable category.** The nodes are not a generic
 dispatcher; `REPAIR_NODES` maps each category to its own node, so the compiled
 graph is an honest picture of what can run. Categories with no repair
-(`TEST_FAILURE`, `ENFORCER_FAILURE`, the dependency ones) are recorded once and
+(`ENFORCER_FAILURE` and dependency failures) are recorded once and
 stop — routing them through a no-op node used to spin until `MAX_ATTEMPT` and
 log that many phantom failures.
 

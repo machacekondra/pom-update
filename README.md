@@ -135,15 +135,15 @@ corrupt that channel.
 ## Graph flow
 
 `classify` reads the case's Maven log, then `initialize` creates the patch
-output folder. Conditional edges route to one of three repair nodes —
-Java-version, Werror or compilation — each backed by its own function. Each
-returns the next failure category; `record_attempt` stores the result and
+output folder. Conditional edges route to a repair node for Java version,
+Werror, compilation, or test failures. Each node returns the next failure
+category. `record_attempt` stores the result and
 routes again until the build succeeds, a terminal category is reached, or
 `MAX_ATTEMPT` is exhausted. A repair may reclassify the case into a different
-category, so a compilation fix can hand off to the Java-version node.
+category, so a compilation fix can hand off to the test failure node.
 
-Categories the classifier recognises but nothing repairs yet (`TEST_FAILURE`,
-`ENFORCER_FAILURE`, the dependency ones) are recorded once and stop.
+Categories without repair nodes, including enforcer and dependency resolution
+failures, are recorded once and stop.
 
 If a repair node raises, the case ends with category `REPAIR_ERROR` and the
 message on that attempt, rather than taking down the whole run — attempts
@@ -186,9 +186,8 @@ this" and the next run retries the case.
 
 Two selection details worth knowing: with `SPECIFIC_FILE` unset, only commits
 listed in `APIDIFF_FILE` are selected, so leaving both empty processes nothing.
-And the batch runner considers only records whose `failureCategory` is
-`COMPILATION_FAILURE`, so the Java-version and Werror branches are unreachable
-from a batch run even though the graph implements them.
+The batch runner accepts records whose initial `failureCategory` is
+`COMPILATION_FAILURE` or `TEST_FAILURE`.
 
 ## Tests
 

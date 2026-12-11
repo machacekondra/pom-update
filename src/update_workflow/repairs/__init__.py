@@ -7,6 +7,7 @@ exactly these paths.
 
 from .compilation import repair_compilation
 from .java_version import repair_java_version
+from .test_failure import repair_test_failure
 from .werror import repair_werror
 
-__all__ = ["repair_compilation", "repair_java_version", "repair_werror"]
+__all__ = ["repair_compilation", "repair_java_version", "repair_test_failure", "repair_werror"]

@@ -201,6 +201,7 @@ def _run_fix(args: argparse.Namespace) -> int:
         state: dict[str, Any] = {
             "pipeline": {
                 "clientFolder": str(sandbox),
+                "logFilePath": str(log_path),
                 "outPutPatchFolder": str(workspace / "patches"),
             },
             "breakingUpdate": {

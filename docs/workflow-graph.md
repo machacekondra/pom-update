@@ -18,6 +18,7 @@ initialize               (create output/<commit>/patches/patchN)
         |-- JAVA_VERSION_FAILURE ... repair_java_version --+
         |-- WERROR_FAILURE ......... repair_werror --------+
         |-- COMPILATION_FAILURE .... repair_compilation ---+
+        |-- TEST_FAILURE ........... repair_test_failure -+
         |-- anything else .......... record_initial_failure -> END
                                                            |
                                                      record_attempt
@@ -128,11 +129,11 @@ Produced by `maven.classify_log`, which scans the log for the **first** match in
 | `JAVA_VERSION_FAILURE` | `class file has wrong version X, should be Y` |
 | `WERROR_FAILURE` | `warnings found and -Werror specified` |
 | `COMPILATION_FAILURE` | `COMPILATION ERROR`, takari compile goal, `Exit code: COMPILATION_ERROR` |
+| `TEST_FAILURE` | Maven reports failed tests or a Surefire goal failure |
 
 ### Unimplemented — recorded once, then stop
 
-`TEST_FAILURE`, `DEPENDENCY_LOCK_FAILURE`, `DEPENDENCY_RESOLUTION_FAILURE`,
-`ENFORCER_FAILURE`.
+`DEPENDENCY_LOCK_FAILURE`, `DEPENDENCY_RESOLUTION_FAILURE`, `ENFORCER_FAILURE`.
 
 ### Terminal — stop the loop immediately
 
@@ -140,7 +141,7 @@ Produced by `maven.classify_log`, which scans the log for the **first** match in
 | --- | --- |
 | `BUILD_SUCCESS` | The rebuild passed |
 | `NOT_REPAIRED` | No errors to work on, or the model's patch was identical to the original |
-| `ERROR_MODEL_RESPONSE` | No fenced Java block in the model's reply |
+| `ERROR_MODEL_RESPONSE` | The repair rejected the model's edits |
 | `UNKNOWN_FAILURE` | No pattern matched the log |
 | `REPAIR_ERROR` | A repair node raised |
 
@@ -161,6 +162,8 @@ Produced by `maven.classify_log`, which scans the log for the **first** match in
 
 Because `record_attempt` increments `attemptNumber` after appending, a
 `maxAttempts` of 3 yields at most three repair attempts.
+Each attempt has its own patch folder. The next attempt starts from the
+previous patch and uses the latest Maven log.
 
 The recursion limit is set to `max(25, 2 * maxAttempts + 10)` — each attempt
 costs two node visits (repair + record), plus headroom for `classify` and

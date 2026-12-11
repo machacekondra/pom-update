@@ -20,6 +20,7 @@ from update_workflow.graph import (
     ("JAVA_VERSION_FAILURE", "repair_java_version"),
     ("WERROR_FAILURE", "repair_werror"),
     ("COMPILATION_FAILURE", "repair_compilation"),
+    ("TEST_FAILURE", "repair_test_failure"),
 ])
 def test_each_repairable_category_has_a_node(category, node):
     assert repair_node_for(category) == node
@@ -42,10 +43,10 @@ def test_unimplemented_category_records_once_and_stops(category):
     assert route_after_initialization(state) == "record_initial"
 
 
-def test_unimplemented_category_does_not_spin(monkeypatch):
+def test_unimplemented_category_does_not_spin():
     """Regression: these used to loop MAX_ATTEMPT times through a no-op node,
     logging that many phantom failed attempts."""
-    state = {"failureCategory": "TEST_FAILURE", "attemptNumber": 1, "maxAttempts": 3}
+    state = {"failureCategory": "ENFORCER_FAILURE", "attemptNumber": 1, "maxAttempts": 3}
     # Reached only if something routes it into a repair node; it should not.
     assert route_after_repair(state) == "finish"
 
@@ -76,10 +77,14 @@ def test_repair_loop_stops_at_max_attempts():
     assert route_after_repair(state) == "repair_compilation"
 
 
-def test_category_can_change_between_attempts():
-    """A compilation fix can reveal a Java-version problem; follow it."""
-    state = {"failureCategory": "JAVA_VERSION_FAILURE", "attemptNumber": 2, "maxAttempts": 3}
-    assert route_after_repair(state) == "repair_java_version"
+@pytest.mark.parametrize("category,node", [
+    ("JAVA_VERSION_FAILURE", "repair_java_version"),
+    ("TEST_FAILURE", "repair_test_failure"),
+])
+def test_category_can_change_between_attempts(category, node):
+    """A compilation fix can expose a different repairable failure."""
+    state = {"failureCategory": category, "attemptNumber": 2, "maxAttempts": 3}
+    assert route_after_repair(state) == node
 
 
 def test_zero_max_attempts_does_not_repair():

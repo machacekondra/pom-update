@@ -36,7 +36,7 @@ REPLACE_MARKER = ">>>>>>> REPLACE"
 #: optional so a single-file reply still parses; everything between the path
 #: and the marker (a fence, a blank line) is skipped.
 BLOCK = re.compile(
-    r"(?:^(?P<path>[^\s<>=`][^\n<>=]*?\.java)[ \t]*\n(?:[^\n]*\n)??)?"
+    r"(?:^(?P<path>[^\s<>=`][^\n<>=]*?(?:\.java|\.xml))[ \t]*\n(?:[^\n]*\n)??)?"
     r"^<{5,9} SEARCH[^\n]*\n(?P<search>.*?)"
     r"^={5,9}[^\n]*\n(?P<replace>.*?)"
     r"^>{5,9} REPLACE[^\n]*$",
