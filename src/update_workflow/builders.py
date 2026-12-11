@@ -11,8 +11,10 @@ patch, build, hand back a log. This is that seam.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Any, Protocol
 
 from .config import command_timeout
@@ -20,6 +22,7 @@ from .docker import commit_project_to_image, ensure_image, reproduce
 from .maven import maven_settings_args
 from .process import run
 
+LOG = logging.getLogger(__name__)
 MAVEN_BUILD_ARGS = ["test", "-Dcheckstyle.skip=true", "-Dpmd.skip=true", "-B"]
 
 # Retries for the build container, not repair attempts. These are two
@@ -46,9 +49,14 @@ class DockerBuilder:
     image: str
 
     def build(self, project: Path, log_path: Path) -> BuildResult:
+        LOG.info("Preparing Docker image for Maven rebuild")
         ensure_image(self.image)
         updated = commit_project_to_image(self.image, project) or self.image
+        LOG.info("Running Maven tests in Docker")
+        started = monotonic()
         reproduce(updated, project, log_path, DOCKER_BUILD_RETRIES)
+        LOG.info("Maven rebuild finished in %.1fs", monotonic() - started)
+        LOG.debug("Saved Maven log to %s", log_path)
         return BuildResult(log_path=log_path, docker_image=updated)
 
 

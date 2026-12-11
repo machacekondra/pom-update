@@ -1,1 +1,1 @@
-"""LLM provider clients."""
+"""LiteLLM-backed model client."""

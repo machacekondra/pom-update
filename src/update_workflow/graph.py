@@ -19,7 +19,7 @@ from typing import Annotated, Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from .maven import classify_log
+from .maven import classify_log, log_compilation_errors
 from .patches import initialize_patch_folder
 from .repairs import repair_compilation, repair_java_version, repair_test_failure, repair_werror
 
@@ -85,7 +85,12 @@ class RepairState(TypedDict, total=False):
 
 
 def classify(state: RepairState) -> dict[str, Any]:
-    category = classify_log(state["logFilePath"])
+    log_path = state["logFilePath"]
+    LOG.debug("Reading initial Maven log at %s", log_path)
+    category = classify_log(log_path)
+    LOG.info("Initial Maven result: %s", category)
+    if category == "COMPILATION_FAILURE":
+        log_compilation_errors(log_path)
     return {
         "failureCategory": category,
         "originalFailureCategory": category,
@@ -94,7 +99,9 @@ def classify(state: RepairState) -> dict[str, Any]:
 
 
 def initialize(state: RepairState) -> dict[str, Any]:
-    return {"patchFolder": initialize_patch_folder(state)}
+    patch_folder = initialize_patch_folder(state)
+    LOG.debug("Writing repair artifacts to %s", patch_folder)
+    return {"patchFolder": patch_folder}
 
 
 def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
@@ -141,11 +148,15 @@ def record_attempt(state: RepairState) -> dict[str, Any]:
     }
     if state.get("lastError"):
         attempt["error"] = state["lastError"]
+    LOG.info("Repair attempt %d result: %s", attempt["index"], category)
+    if category == "COMPILATION_FAILURE" and (log_path := state.get("logFilePath")):
+        log_compilation_errors(log_path)
     return {"attempts": [attempt], "attemptNumber": state["attemptNumber"] + 1}
 
 
 def record_initial_failure(state: RepairState) -> dict[str, Any]:
     """Record the one attempt for a case nothing can repair."""
+    LOG.info("No repair step for %s", state["failureCategory"])
     return {
         "attempts": [
             {

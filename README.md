@@ -32,7 +32,8 @@ cp .env.example .env
 mvn package               # produces target/SpoonJapicmpHelper.jar
 ```
 
-Edit `.env` with the model/provider and API key.
+Edit `.env` with `LLM=provider/model` and that provider's standard API key
+variable, such as `OPENAI_API_KEY`.
 
 ### Fixing a project (CLI)
 
@@ -118,8 +119,7 @@ src/update_workflow/      the workflow package
   edits.py                search/replace blocks from the model
   spoon.py                bridge to the Java helper
   repairs/                one module per repairable category
-  llm/client.py           provider dispatch and cost accounting
-  llm/providers/          one module per model provider
+  llm/client.py           LiteLLM dispatch and cost accounting
 java/src/main/java/       Spoon/japicmp helper (io.github.projectlightpath.SpoonJapicmpHelper)
 tests/                    pytest suite for the package
 docs/                     technical documentation

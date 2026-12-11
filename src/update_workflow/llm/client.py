@@ -1,120 +1,191 @@
+"""LiteLLM-backed model client and usage accounting."""
+
+from __future__ import annotations
+
 import argparse
 import fcntl
 import json
+import math
 import os
-from enum import Enum
+from typing import Any
+
 from ..config import load_config
-from .pricing import COST_FIELDS, empty_usage
 
 
-class LLMType(Enum):
-    OPENAI = "openai"
-    ANTHROPIC = "anthropic"
-    GEMINI = "google"
-    OPENROUTE = "openrouter"
-
-    def __str__(self):
-        return self.value
-
-    def get_model(self, prompt, file_path):
-        return LLMResolver.get_model(self, prompt, file_path)
+# Token counts and costs saved for each LiteLLM request.
+COST_FIELDS = (
+    "prompt_tokens", "completion_tokens", "total_tokens",
+    "prompt_cost", "completion_cost", "total_cost",
+)
 
 
-def _record(usage, file_path):
-    """Persist one call's token usage.
+def _empty_usage() -> dict[str, Any]:
+    """A zeroed usage record. Token fields are ints, cost fields are floats."""
+    return {field: 0 if field.endswith("tokens") else 0.0 for field in COST_FIELDS}
 
-    Every provider exposes the same `.usage` record, so this is the single
-    place cost gets written. A provider that could not report usage records
-    nothing rather than a zeroed row that would read as a free call.
+
+def _value(item: Any, key: str, default: Any = None) -> Any:
+    if isinstance(item, dict):
+        return item.get(key, default)
+    return getattr(item, key, default)
+
+
+def _model_name() -> str:
+    """Return the configured LiteLLM provider/model identifier."""
+    model = (os.getenv("LLM") or "").strip()
+    provider, separator, model_id = model.partition("/")
+    if not separator or not provider.strip() or not model_id.strip():
+        raise ValueError(
+            "LLM must use LiteLLM provider/model form, "
+            "for example LLM=openai/gpt-6-luna."
+        )
+    return model
+
+
+def usage_from_litellm_response(response: Any) -> dict[str, Any] | None:
+    """Convert LiteLLM token usage and reported cost to our record format.
+
+    Costs are taken only from the LiteLLM response. If LiteLLM cannot report a
+    positive ``response_cost``, token counts are kept and the cost remains
+    unpriced; this project does not maintain its own model price table.
     """
+    response_usage = _value(response, "usage")
+    if response_usage is None:
+        return None
+
+    prompt_tokens = _value(response_usage, "prompt_tokens")
+    if prompt_tokens is None:
+        prompt_tokens = _value(response_usage, "input_tokens", 0)
+    completion_tokens = _value(response_usage, "completion_tokens")
+    if completion_tokens is None:
+        completion_tokens = _value(response_usage, "output_tokens", 0)
+
+    prompt_tokens = int(prompt_tokens or 0)
+    completion_tokens = int(completion_tokens or 0)
+    record = _empty_usage()
+    record["prompt_tokens"] = prompt_tokens
+    record["completion_tokens"] = completion_tokens
+    total_tokens = _value(response_usage, "total_tokens")
+    if total_tokens is None:
+        total_tokens = prompt_tokens + completion_tokens
+    record["total_tokens"] = int(total_tokens or 0)
+    record["cost_known"] = False
+
+    # Some compatible providers put their charge directly on usage. LiteLLM's
+    # own SDK reports its calculated per-call amount in _hidden_params.
+    reported_cost = _value(response_usage, "cost")
+    authoritative = reported_cost is not None
+    if reported_cost is None:
+        hidden = _value(response, "_hidden_params", {}) or {}
+        reported_cost = _value(hidden, "response_cost")
+        # LiteLLM uses 0.0 for models it cannot price, so only a positive
+        # calculated charge distinguishes a priced call from an unknown one.
+        authoritative = False
+
+    try:
+        cost = float(reported_cost)
+    except (TypeError, ValueError):
+        cost = math.nan
+    if math.isfinite(cost) and cost >= 0 and (authoritative or cost > 0):
+        # LiteLLM reports a total, not a reliable input/output split for every
+        # provider. Keep the split at zero and preserve its reported total.
+        record["total_cost"] = cost
+        record["cost_known"] = True
+
+    return record
+
+
+def _record(usage: dict[str, Any] | None, file_path: str) -> None:
+    """Persist one call's token usage and reported cost."""
     if not usage:
         return
     entry = dict(usage)
-    entry['file_path'] = file_path
+    entry["file_path"] = file_path
     update_costs(LLMResolver(), os.getenv("LLM"), entry)
 
 
-def init_gpt4(prompt, file_path):
-    from .providers.openai import OpenAiModel
+def _completion_args(model_name: str) -> dict[str, Any]:
+    """Build the LiteLLM request from the shared project settings."""
+    provider, _, model_id = model_name.partition("/")
+    max_tokens = int(os.getenv("MAX_TOKEN") or 4096)
+    temperature = float(os.getenv("LLM_TEMP") or 0.0)
 
-    model_response = OpenAiModel(
-        os.getenv("LLM"),
-        prompt
+    args: dict[str, Any] = {
+        "model": model_name,
+        "timeout": float(os.getenv("TIMEOUT") or 600),
+        "num_retries": 2,
+    }
+
+    # OpenAI reasoning models require the newer output limit field and reject
+    # temperature. LiteLLM still handles the provider request and credentials.
+    advanced_openai = provider == "openai" and model_id.startswith(
+        ("o", "gpt-5", "gpt-6")
     )
-    text = model_response._generate_response()
-    _record(model_response.usage, file_path)
-    return text
+    if advanced_openai:
+        args["max_completion_tokens"] = max_tokens
+        if model_id.startswith("o"):
+            args["reasoning_effort"] = "high"
+    else:
+        args["max_tokens"] = max_tokens
+        args["temperature"] = temperature
+
+    return args
 
 
-def init_anthropic(prompt, file_path):
-    from .providers.anthropic import AnthropicModel
-
-    model_response = AnthropicModel(
-        os.getenv("LLM"),
-        prompt
-    )
-    text = model_response._generate_response()
-    _record(model_response.usage, file_path)
-    return text
-
-
-def init_gemini(prompt, file_path):
-    from .providers.gemini import GoogleModels, extract_text
-
-    model_response = GoogleModels(os.getenv("LLM"), prompt)
-    _result = model_response._generate_response()
-    text = extract_text(_result)
-    _record(model_response.usage, file_path)
-
-    return text
+def _response_text(response: Any) -> str:
+    choices = _value(response, "choices", []) or []
+    if not choices:
+        return ""
+    message = _value(choices[0], "message")
+    content = _value(message, "content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            _value(part, "text", "") or ""
+            for part in content
+            if _value(part, "type", "text") == "text"
+        )
+    return ""
 
 
-def init_openroute(prompt, file_path):
-    from .providers.openrouter import OpenRouterModels
-
-    model_response = OpenRouterModels(os.getenv("LLM"), prompt)
-    _result = model_response._generate_response()
-    text = _result['choices'][0]['message']['content']
-    _record(model_response.usage, file_path)
-    return text
-
-
-def get_llm_response(prompt, _llm_type: LLMType):
-    file_prompt_path = os.path.relpath(prompt, start=os.getcwd())
+def get_llm_response(prompt: str, file_path: str = "") -> str:
+    """Call the configured LiteLLM model and return its generated text."""
     load_config()
+    model_name = _model_name()
+    args = _completion_args(model_name)
+    args["messages"] = [{"role": "user", "content": prompt}]
 
-    with open(prompt, "r") as f:
-        prompt_from_file = f.read()
+    # Import lazily so configuration errors can be reported without importing
+    # the SDK, and so the graph process itself stays independent of LiteLLM.
+    import litellm
 
-    return _llm_type.get_model(prompt_from_file, file_prompt_path)
+    litellm.suppress_debug_info = True
+    response = litellm.completion(**args)
+    _record(usage_from_litellm_response(response), file_path)
+    return _response_text(response)
 
 
-def _cost_file_path():
-    """Path of the per-model cost file.
+def _cost_file_path() -> str:
+    """Path of the per-model cost file."""
+    model = (os.getenv("LLM") or "unknown-model").replace("/", "-")
+    return f"costs_{model}.json"
 
-    Resolved on demand. Computing it in the class body made importing this
-    module raise AttributeError whenever LLM happened to be unset. The name
-    used to carry a pipeline suffix too, from the days of nine of them.
+
+def _empty_costs() -> dict[str, Any]:
+    return _empty_usage() | {"cost_known": False, "results": []}
+
+
+def update_costs(resolver: "LLMResolver", model_name: str | None,
+                 new_cost_data: dict[str, Any]) -> None:
+    """Merge one call's usage under a lock shared by parallel benchmark workers.
+
+    Re-read inside the lock so concurrent workers do not overwrite each
+    other's updates. Flush before releasing it so the next worker sees the
+    completed write.
     """
-    model = (os.getenv("LLM") or "unknown-model").replace("/", "_")
-    return f'costs_{model}.json'
-
-
-def _empty_costs():
-    return empty_usage() | {'results': []}
-
-
-def update_costs(resolver, model_name, new_cost_data):
-    """Merge one call's usage into the shared cost file.
-
-    A batch run starts BATCH_WORKERS copies of this script concurrently, all
-    writing the same file, so the whole read-modify-write happens under an
-    exclusive lock and re-reads inside it. Previously each process read,
-    mutated and rewrote independently, and concurrent updates were lost.
-    """
-    # 'a+' so the file is created if absent without truncating one that a
-    # concurrent worker is already writing.
-    with open(resolver.file_path, 'a+', encoding='utf-8') as cost_file:
+    # Append mode creates an empty file without truncating one being written.
+    with open(resolver.file_path, "a+", encoding="utf-8") as cost_file:
         fcntl.flock(cost_file.fileno(), fcntl.LOCK_EX)
         try:
             cost_file.seek(0)
@@ -122,21 +193,18 @@ def update_costs(resolver, model_name, new_cost_data):
             cost_data = json.loads(content) if content else {}
 
             model_costs = cost_data.setdefault(model_name, _empty_costs())
+            # Files written before the explicit flag can still be extended.
+            model_costs.setdefault("cost_known", model_costs.get("total_cost", 0) > 0)
             for field in COST_FIELDS:
                 model_costs[field] += new_cost_data.get(field, 0)
-            model_costs['results'].append(new_cost_data)
+            model_costs["cost_known"] = (
+                model_costs["cost_known"] or new_cost_data.get("cost_known", False)
+            )
+            model_costs["results"].append(new_cost_data)
 
             cost_file.seek(0)
             cost_file.truncate()
             json.dump(cost_data, cost_file, indent=4)
-            # Flush *inside* the lock. json.dump only fills Python's buffer,
-            # and the buffer would otherwise be written when the `with` block
-            # closes the file -- by which point the lock is long gone. The
-            # next worker would read the not-yet-written file, rewrite it, and
-            # then this process's flush would land on top. Because the file is
-            # opened for append, that late write goes to the *end*, leaving two
-            # concatenated JSON objects and a "Extra data" decode error for
-            # whoever reads next.
             cost_file.flush()
             os.fsync(cost_file.fileno())
         finally:
@@ -146,36 +214,22 @@ def update_costs(resolver, model_name, new_cost_data):
 
 
 class LLMResolver:
-    def __init__(self, file_path=None):
+    def __init__(self, file_path: str | None = None):
         self.file_path = file_path or _cost_file_path()
-        self.cost_data = {}
+        self.cost_data: dict[str, Any] = {}
 
     @staticmethod
-    def get_model(for_type: LLMType, prompt, file_path):
-        definitions = {
-            LLMType.OPENAI: init_gpt4,
-            LLMType.ANTHROPIC: init_anthropic,
-            LLMType.GEMINI: init_gemini,
-            LLMType.OPENROUTE: init_openroute
-        }
-
-        return definitions[for_type](prompt, file_path)
+    def get_model(prompt: str, file_path: str = "") -> str:
+        return get_llm_response(prompt, file_path)
 
 
 if __name__ == "__main__":
     load_config()
-    llm_type_str = os.getenv("LLM_TYPE")
-    try:
-        llm_type = LLMType(llm_type_str)
-    except ValueError:
-        raise SystemExit(
-            f"LLM_TYPE must be one of {[str(member) for member in LLMType]}, "
-            f"got {llm_type_str!r}"
-        )
-
-    parser = argparse.ArgumentParser(description="Get LLM response based on a prompt.")
-    parser.add_argument("prompt", type=str, help="The prompt to send to the LLM.")
-
+    parser = argparse.ArgumentParser(description="Get a model response via LiteLLM.")
+    parser.add_argument("prompt", type=str, help="The prompt to send to the model.")
     args = parser.parse_args()
-    response = get_llm_response(args.prompt, llm_type)
-    print(response)
+
+    file_prompt_path = os.path.relpath(args.prompt, start=os.getcwd())
+    with open(args.prompt, "r", encoding="utf-8") as prompt_file:
+        prompt_text = prompt_file.read()
+    print(get_llm_response(prompt_text, file_prompt_path))

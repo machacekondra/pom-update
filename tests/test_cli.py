@@ -176,25 +176,16 @@ class TestCustomSettings:
 class TestPreflight:
     """Fail before spending a Maven build on a missing setting."""
 
-    def test_unset_provider(self, monkeypatch):
-        for key in ("LLM_TYPE", "LLM", "API_KEY", "ANTHROPIC_API_KEY"):
-            monkeypatch.delenv(key, raising=False)
+    def test_unset_model(self, monkeypatch):
+        monkeypatch.delenv("LLM", raising=False)
         assert "No model configured" in _missing_llm_config()
 
-    def test_unknown_provider(self, monkeypatch):
-        monkeypatch.setenv("LLM_TYPE", "notaprovider")
-        assert "not recognised" in _missing_llm_config()
-
-    def test_missing_key_names_the_variable(self, monkeypatch):
-        monkeypatch.setenv("LLM_TYPE", "anthropic")
-        monkeypatch.setenv("LLM", "claude")
-        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-        assert "ANTHROPIC_API_KEY" in _missing_llm_config()
+    def test_model_must_use_provider_model_form(self, monkeypatch):
+        monkeypatch.setenv("LLM", "gpt-6-luna")
+        assert "provider/model" in _missing_llm_config()
 
     def test_fully_configured_passes(self, monkeypatch):
-        monkeypatch.setenv("LLM_TYPE", "anthropic")
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
-        monkeypatch.setenv("LLM", "claude")
+        monkeypatch.setenv("LLM", "anthropic/claude-sonnet-5")
         assert _missing_llm_config() is None
 
 
@@ -217,9 +208,7 @@ class TestStagingTheJarsForTheApiDiff:
         project.mkdir()
         (project / "pom.xml").write_text("<project/>", encoding="utf-8")
 
-        for key, value in {"LLM_TYPE": "anthropic", "ANTHROPIC_API_KEY": "x",
-                           "LLM": "claude"}.items():
-            monkeypatch.setenv(key, value)
+        monkeypatch.setenv("LLM", "anthropic/claude-sonnet-5")
 
         class FakeBuilder:
             def __init__(self, *args, **kwargs):

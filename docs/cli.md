@@ -32,8 +32,9 @@ configuration error.
 
 1. **Pre-flight.** `load_config()`, then check for `pom.xml` and check the
    model configuration *before* spending a build on finding out it is missing.
-   `_missing_llm_config` verifies `LLM_TYPE` is one of the four known
-   providers, that its key variable is set, and that `LLM` is set.
+   `_missing_llm_config` verifies that `LLM` is a `provider/model` identifier.
+   LiteLLM reads credentials and endpoint settings from the provider's usual
+   environment variables.
 2. **Resolve `--settings`** to an absolute path and verify it exists. Maven
    runs with the sandbox as its working directory, so a relative path would
    resolve against the wrong place, and a typo should be reported here rather

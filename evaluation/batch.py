@@ -24,6 +24,7 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from dotenv import load_dotenv
@@ -82,14 +83,15 @@ def _boolean_setting(name: str, default: bool) -> bool:
 
 def _command(command: list[str], *, check: bool = True,
              cwd: Path | None = None,
-             env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+             env: dict[str, str] | None = None,
+             stream_stderr: bool = False) -> subprocess.CompletedProcess[str]:
     process = subprocess.run(
         command,
         cwd=cwd,
         env=env,
         text=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=None if stream_stderr else subprocess.PIPE,
         check=False,
         # Without a ceiling a wedged case graph blocks its worker forever.
         timeout=int(os.getenv("COMMAND_TIMEOUT", "3600")),
@@ -97,7 +99,7 @@ def _command(command: list[str], *, check: bool = True,
     if check and process.returncode != 0:
         raise RuntimeError(
             f"Command failed ({process.returncode}): {shlex.join(command)}\n"
-            f"{process.stdout}\n{process.stderr}"
+            f"{process.stdout}\n{process.stderr or ''}"
         )
     return process
 
@@ -124,9 +126,9 @@ def _delete_image(image: str | None) -> None:
         LOG.info("Docker image %s is not present; skipping cleanup", image)
 
 
-def _container_for_image(image: str) -> str:
+def _container_for_image(image: str, case_id: str) -> str:
     if _docker(["image", "inspect", image], check=False).returncode != 0:
-        LOG.info("Pulling Docker image %s", image)
+        LOG.info("[%s] Pulling Docker image %s", case_id, image)
         _docker(["pull", image])
     container = _docker([
         "create", "--entrypoint", "/bin/sh", image, "-c", "sleep infinity",
@@ -173,6 +175,7 @@ def _copy_project_from_container(container: str, project_path: str, target_folde
 
 
 def _prepare_case_files(update: dict[str, Any], case_folder: Path) -> None:
+    case_id = str(update["breakingCommit"])[:12]
     dependency = update["updatedDependency"]
     artifact = dependency["dependencyArtifactID"]
     old_jar = f"{artifact}-{dependency['previousVersion']}.jar"
@@ -183,17 +186,20 @@ def _prepare_case_files(update: dict[str, Any], case_folder: Path) -> None:
     # under an *_API_DIFF pipeline. Best effort: a case whose pre-commit
     # image will not come down still runs, on the plain prompt.
     try:
+        LOG.info("[%s] Staging previous dependency JAR %s", case_id, old_jar)
         old_image = _image_from_command(update.get("preCommitReproductionCommand"))
-        old_container = _container_for_image(old_image)
+        old_container = _container_for_image(old_image, case_id)
         try:
             _copy_jar_from_container(old_container, old_jar, case_folder)
         finally:
             _docker(["rm", "--force", old_container], check=False)
     except Exception as error:  # noqa: BLE001 - no old jar means no API diff
-        LOG.warning("No API diff for this case: could not stage %s (%s)", old_jar, error)
+        LOG.warning("[%s] API diff unavailable because %s could not be staged (%s)",
+                    case_id, old_jar, error)
 
+    LOG.info("[%s] Copying project snapshot and updated JAR %s", case_id, new_jar)
     breaking_image = _image_from_command(update.get("breakingUpdateReproductionCommand"))
-    new_container = _container_for_image(breaking_image)
+    new_container = _container_for_image(breaking_image, case_id)
     try:
         _copy_project_from_container(new_container, str(update["project"]), case_folder)
         _copy_jar_from_container(new_container, new_jar, case_folder)
@@ -284,6 +290,7 @@ def _reset_outputs(restart: bool, specific_files: list[str], projects_path: Path
 
 def _run_graph(request: dict[str, Any], case_runner_module: str,
                python_executable: str) -> dict[str, Any]:
+    case_id = str(request["breakingUpdate"]["breakingCommit"])[:12]
     request_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -296,21 +303,20 @@ def _run_graph(request: dict[str, Any], case_runner_module: str,
             cwd=ROOT,
             check=False,
             env=_child_env(),
+            # The worker logs to stderr. Inherit it for live progress while
+            # capturing stdout for the result protocol.
+            stream_stderr=True,
         )
-        if process.returncode != 0:
-            raise RuntimeError(
-                f"LangGraph exited with code {process.returncode}:\n"
-                f"{process.stdout}\n{process.stderr}"
-            )
-        for line in process.stdout.splitlines():
-            if not line.startswith(RESULT_PREFIX):
-                LOG.info("[LangGraph] %s", line)
-        for line in process.stderr.splitlines():
-            LOG.info("[LangGraph] %s", line)
-        for line in reversed(process.stdout.splitlines()):
-            if line.startswith(RESULT_PREFIX):
-                return json.loads(line[len(RESULT_PREFIX):])
-        raise RuntimeError(f"LangGraph returned no result:\n{process.stdout}\n{process.stderr}")
+        stdout = process.stdout.splitlines()
+        diagnostics = [line for line in stdout if not line.startswith(RESULT_PREFIX)]
+        result_line = next((line for line in reversed(stdout) if line.startswith(RESULT_PREFIX)), None)
+        if process.returncode != 0 or result_line is None:
+            error = (f"LangGraph exited with code {process.returncode}" if process.returncode
+                     else "LangGraph returned no result")
+            raise RuntimeError("\n".join([error, *diagnostics]))
+        for line in diagnostics:
+            LOG.info("[%s] [LangGraph] %s", case_id, line)
+        return json.loads(result_line[len(RESULT_PREFIX):])
     finally:
         if request_path:
             request_path.unlink(missing_ok=True)
@@ -409,6 +415,8 @@ def _case_request(update: dict[str, Any], projects_path: Path,
 
     if not any(case_folder.iterdir()):
         _prepare_case_files(update, case_folder)
+    else:
+        LOG.info("[%s] Reusing project snapshot at %s", commit[:12], case_folder)
 
     project_name = Path(str(update["project"]))
     project = project_name if project_name.is_absolute() else case_folder / project_name
@@ -479,9 +487,13 @@ def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: P
                   case_runner_module: str, python_executable: str,
                   results: dict[str, Any], incomplete: dict[str, Any]) -> bool:
     commit = str(update["breakingCommit"])
+    case_id = commit[:12]
+    started = monotonic()
     try:
-        LOG.info("Processing breaking update %s", commit)
+        LOG.info("[%s] Starting case for %s (commit %s)",
+                 case_id, update.get("project", "unknown project"), commit)
         request, _ = _case_request(update, projects_path, output_path, max_attempts)
+        LOG.info("[%s] Running repair graph with up to %d attempts", case_id, max_attempts)
         graph_result = _run_graph(request, case_runner_module, python_executable)
         result = graph_result["result"]
         _enrich_result_metrics(result)
@@ -490,9 +502,8 @@ def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: P
         errored = _inconclusive_attempts(result)
         if errored:
             LOG.warning(
-                "Case %s did not reach a verdict (%s); recording it as incomplete "
-                "so the next run retries it",
-                commit,
+                "[%s] Case incomplete after %.1fs. The next run will retry it (%s)",
+                case_id, monotonic() - started,
                 "; ".join(attempt.get("error", "unknown error") for attempt in errored),
             )
             with RESULT_LOCK:
@@ -511,16 +522,24 @@ def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: P
             _save_results(results_path, results)
         _delete_image(_image_from_command(update.get("breakingUpdateReproductionCommand")))
         _delete_image(_image_from_command(update.get("preCommitReproductionCommand")))
-        LOG.info("Finished %s: %s", commit, result.get("originalFailureCategory"))
+        attempts = result.get("attempts", [])
+        original = result.get("originalFailureCategory")
+        final = attempts[-1].get("failureCategory") if attempts else original
+        LOG.info("[%s] Finished in %.1fs after %d attempt(s) (%s -> %s)",
+                 case_id, monotonic() - started, len(attempts), original, final)
         return True
     except Exception:
-        LOG.exception("Error processing breaking update %s", commit)
+        LOG.exception("[%s] Case failed after %.1fs", case_id, monotonic() - started)
         return False
 
 
 def main() -> int:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(message)s")
     _load_environment()
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    started = monotonic()
 
     benchmark_path = _path_setting("BENCHMARK_PATH", "evaluation/benchmark")
     projects_path = _path_setting("PROJECTS_PATH", "projects")
@@ -554,6 +573,7 @@ def main() -> int:
     incomplete = _load_results(incomplete_path)
     _save_results(results_path, results)
 
+    LOG.info("Loading benchmark records from %s", benchmark_path)
     updates = _load_benchmark(benchmark_path)
     java_exclusions = _load_exclusion_list(java_exclusions_path)
     api_diff_commits = _load_exclusion_list(api_diff_path) if api_diff_path else set()
@@ -567,10 +587,15 @@ def main() -> int:
         requested=requested,
     )
 
+    selection_source = "SPECIFIC_FILE" if requested else "APIDIFF_FILE"
     LOG.info(
-        "Starting LangGraph batch: model=%s cases=%d workers=%d",
-        model_name, len(selected), worker_count,
+        "Selected %d of %d compilation and test failure records using %s (%d entries, "
+        "%d previous results, %d Java exclusions)",
+        len(selected), len(updates), selection_source, len(requested or api_diff_commits),
+        len(results), len(java_exclusions),
     )
+    LOG.info("Starting LangGraph batch with model=%s, workers=%d, max_attempts=%d",
+             model_name, worker_count, max_attempts)
     # Printed because the model name picks the output tree. A typo in LLM is
     # not an error -- it just quietly starts a second, empty results file
     # somewhere alongside the one you meant to add to.
@@ -582,6 +607,8 @@ def main() -> int:
         )
     if not selected:
         LOG.info("No eligible benchmark cases found")
+        if not requested and not api_diff_commits:
+            LOG.info("Set SPECIFIC_FILE or provide a case list in APIDIFF_FILE to select cases")
         _save_results(results_path, results)
         return 0
 
@@ -603,11 +630,14 @@ def main() -> int:
             ): update["breakingCommit"]
             for update in selected
         }
-        for future in as_completed(futures):
+        for finished, future in enumerate(as_completed(futures), start=1):
             if future.result():
                 completed += 1
+            LOG.info("Batch progress: %d/%d cases processed, %d completed",
+                     finished, len(selected), completed)
 
-    LOG.info("Finished batch: %d/%d cases completed", completed, len(selected))
+    LOG.info("Finished batch in %.1fs: %d/%d cases completed",
+             monotonic() - started, completed, len(selected))
     if incomplete:
         LOG.warning(
             "%d case(s) ended without a verdict and were not recorded as results. "

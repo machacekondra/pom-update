@@ -13,12 +13,9 @@ license-files = ["LICENSE"]
 dependencies = [
     "langgraph>=1.0,<2.0",
     "python-dotenv>=1.0,<2.0",
-    "openai>=1.0,<3.0",
-    "anthropic>=0.30,<1.0",
-    # Legacy SDK, superseded by `google-genai`. llm/providers/gemini.py still
-    # uses the google.generativeai API, so migrating is a code change.
-    "google-generativeai>=0.8,<1.0",
-    "requests>=2.31,<3.0",
+    # Pin the SDK release used by the unified provider adapter. LiteLLM's
+    # provider/model interface replaces the four direct provider clients.
+    "litellm==1.112.4",
 ]
 
 [project.optional-dependencies]

@@ -7,6 +7,7 @@ prefixed result line on stdout.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,8 @@ from typing import Any
 from .config import working_directory
 from .maven import parse_maven_errors
 from .process import run
+
+LOG = logging.getLogger(__name__)
 
 
 def extract_spoon_japicmp(state: dict[str, Any]) -> dict[str, Any]:
@@ -46,6 +49,11 @@ def extract_spoon_japicmp(state: dict[str, Any]) -> dict[str, Any]:
             f"Spoon/japicmp helper failed ({process.returncode}):\n"
             f"{process.stdout}\n{process.stderr}"
         )
+    if LOG.isEnabledFor(logging.DEBUG):
+        for stream, output in (("stderr", process.stderr), ("stdout", process.stdout)):
+            for line in output.splitlines():
+                LOG.debug("Spoon/japicmp %s | %s", stream, line)
+
     prefix = "UPDATE_WORKFLOW_SPOON_RESULT="
     for line in reversed(process.stdout.splitlines()):
         if line.startswith(prefix):

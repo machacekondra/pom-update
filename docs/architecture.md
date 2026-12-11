@@ -44,10 +44,10 @@ schema. The difference is confined to two state keys (`buildMode`,
           |                  |      (prompt text) (Java      (subprocess)
           |                  |                     helper)       |
           |                  |                       |      llm/client.py
-          +---------+--------+-----------+-----------+       (provider dispatch,
+          +---------+--------+-----------+-----------+       (LiteLLM dispatch,
                     |                    |                    cost accounting)
                builders.py          docker.py / git.py             |
-          (Local vs Docker build)   (images, checkouts)     llm/providers/*
+          (Local vs Docker build)   (images, checkouts)     LiteLLM SDK
 ```
 
 Leaf modules deliberately stay small and single-purpose:
@@ -83,9 +83,9 @@ Each boundary exists for a reason:
   `build_graph().invoke(...)` directly. That is why the protocol and the
   checkpointer live in `evaluation/case_runner.py` and not in `graph.py`:
   `build_graph` accepts a checkpointer but never picks one.
-- **LLM client as a subprocess.** Historical: the client was a standalone
-  script. It is retained because it keeps provider SDK imports out of the graph
-  process and makes the cost file a plain cross-process concern.
+- **LLM client as a subprocess.** The client runs LiteLLM outside the graph
+  process and keeps cost-file writes in the existing cross-process accounting
+  path.
 - **Spoon helper as a process.** Spoon and japicmp are Java-only libraries.
   Nothing else about the workflow needs a JVM, so the Java side was reduced to
   one stateless analysis call. See [Java helper](java-helper.md).

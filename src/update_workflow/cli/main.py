@@ -57,34 +57,20 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-#: Provider -> the environment variable holding its key.
-PROVIDER_KEYS = {
-    "openai": "API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-    "google": "GOOGLE_API_KEY",
-    "openrouter": "OPENROUTER_API_KEY",
-}
-
-
 def _missing_llm_config() -> str | None:
     """Check the model is configured before spending a build on finding out."""
-    provider = os.getenv("LLM_TYPE")
-    if not provider:
+    model = (os.getenv("LLM") or "").strip()
+    if not model:
         return (
-            "No model configured. Set LLM_TYPE to one of "
-            f"{', '.join(sorted(PROVIDER_KEYS))} (plus LLM and the API key),\n"
-            "in the environment or a .env file."
+            "No model configured. Set LLM to a LiteLLM provider/model identifier, "
+            "for example LLM=openai/gpt-6-luna, in the environment or a .env file."
         )
-    if provider not in PROVIDER_KEYS:
+    provider, separator, model_id = model.partition("/")
+    if not separator or not provider.strip() or not model_id.strip():
         return (
-            f"LLM_TYPE={provider!r} is not recognised. "
-            f"Expected one of: {', '.join(sorted(PROVIDER_KEYS))}."
+            f"LLM={model!r} must use LiteLLM provider/model form, "
+            "for example LLM=openai/gpt-6-luna."
         )
-    key = PROVIDER_KEYS[provider]
-    if not os.getenv(key):
-        return f"LLM_TYPE={provider} needs {key} to be set."
-    if not os.getenv("LLM"):
-        return "LLM is not set (the model name, e.g. LLM=gpt-6-luna)."
     return None
 
 

@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import shutil
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from ..builders import builder_for
@@ -24,9 +26,10 @@ from ._common import prepare
 
 
 LOG = logging.getLogger("update_workflow.repairs.compilation")
+MAX_LOGGED_API_FINDINGS = 10
 
 
-def _api_analysis(state: dict[str, Any]) -> dict[str, Any] | None:
+def _api_analysis(state: dict[str, Any], stage: str) -> dict[str, Any] | None:
     """The Spoon/japicmp analysis, or None if it could not be produced.
 
     Best effort, not opt-in. It used to run only under an `*_API_DIFF`
@@ -36,12 +39,18 @@ def _api_analysis(state: dict[str, Any]) -> dict[str, Any] | None:
     that is meant to repair the build. Now the extra information is used when
     it is there and the plain prompt is used when it is not.
     """
+    LOG.info("Analyzing Maven errors with Spoon and japicmp (%s)", stage)
+    started = monotonic()
     try:
-        return extract_spoon_japicmp(state) or None
+        result = extract_spoon_japicmp(state)
     except Exception as error:  # noqa: BLE001 - any failure means "no diff"
         LOG.info("Continuing without the API diff: %s", error)
         LOG.debug("API diff traceback", exc_info=True)
         return None
+    if LOG.isEnabledFor(logging.INFO):
+        project = Path(state["pipeline"]["clientFolder"])
+        _log_api_findings(result or {}, project, monotonic() - started)
+    return result or None
 
 
 #: Extra round trips allowed when the model's edits will not apply. An
@@ -91,6 +100,30 @@ def _used_by(references: list[dict[str, Any]], project: Path) -> tuple[str, ...]
         relation = reference.get("relation") or "uses"
         lines.append(f"{where}: {reference.get('member', '')} {relation} it")
     return tuple(lines)
+
+
+def _log_api_findings(result: dict[str, Any], project: Path, elapsed: float) -> None:
+    files = result.get("files") or {}
+    references = result.get("references") or {}
+    changes = api_change_lines([error for entries in files.values() for error in entries])
+    reference_count = sum(len(callers) for callers in references.values())
+    LOG.info(
+        "Spoon/japicmp finished in %.1fs with %d file(s), %d matched API change(s), "
+        "and %d caller reference(s)",
+        elapsed, len(files), len(changes), reference_count,
+    )
+    for change in changes[:MAX_LOGGED_API_FINDINGS]:
+        LOG.info("japicmp finding: %s", change)
+    callers = (
+        (Path(path).name, line)
+        for path, entries in references.items()
+        for line in _used_by(entries, project)
+    )
+    for filename, caller in islice(callers, MAX_LOGGED_API_FINDINGS):
+        LOG.info("Spoon caller for %s: %s", filename, caller)
+    if max(len(changes), reference_count) > MAX_LOGGED_API_FINDINGS:
+        LOG.info("Showing up to %d findings of each kind. Set LOG_LEVEL=DEBUG for the full result.",
+                 MAX_LOGGED_API_FINDINGS)
 
 
 def _failing_files(project: Path, error_map: dict[str, list[dict[str, Any]]],
@@ -221,9 +254,10 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         previous_category = category
         new_branch(project, f"repair_direct_compilation_failure_{prior_attempt}")
 
-    api_result = _api_analysis(state)
+    api_result = _api_analysis(state, "before repair")
     error_map = api_result.get("files", {}) if api_result else parse_maven_errors(log_path)
     if not error_map:
+        LOG.info("No compiler errors available for repair")
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
     store_errors(patch_folder, "prefix", error_map)
 
@@ -235,9 +269,12 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     offered = _failing_files(
         project, error_map, api_result.get("references") if api_result else None)
     if not offered:
+        LOG.info("Could not find the failing source files in the project")
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
 
     all_errors = [error for item in offered.values() for error in item.errors]
+    LOG.info("Preparing repair prompt for %d source file(s) and %d compiler error(s)",
+             len(offered), len(all_errors))
     prompt = build_prompt(PromptContext(
         files=list(offered.values()),
         # Present only when the analysis ran and found something, so the
@@ -275,8 +312,10 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
             patched.append((updated_path, Path(item.absolute)))
 
     if not patched:
+        LOG.info("The model edits produced no source changes")
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
 
+    LOG.info("Applying model edits to %d source file(s)", len(patched))
     for updated_path, source_path in patched:
         shutil.copyfile(updated_path, source_path)
 
@@ -287,7 +326,7 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     post_state = {**state, "logFilePath": str(new_log_path)}
     if built.docker_image:
         post_state["dockerImage"] = built.docker_image
-    post_api = _api_analysis(post_state)
+    post_api = _api_analysis(post_state, "after rebuild")
     post_errors = post_api.get("files", {}) if post_api else parse_maven_errors(new_log_path)
     store_errors(patch_folder, "postfix", post_errors)
     delta: dict[str, Any] = {

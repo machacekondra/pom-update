@@ -6,7 +6,7 @@
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env            # then fill in LLM_TYPE, LLM and the API key
+cp .env.example .env            # then set LLM=provider/model and its credentials
 mvn package                     # target/SpoonJapicmpHelper.jar
 ```
 
@@ -48,14 +48,14 @@ The suite covers the parts that run without Docker or a real LLM:
 | `test_prompts.py` | What reaches the model: no API section without API data, no empty promise of one, API-line de-duplication, the whole failing set in one prompt with each file's errors attributed to it, and the caller map with its compatibility constraint |
 | `test_cli.py` | Bump detection end to end (uncommitted, committed, none, several), changed-file collection |
 | `test_detect.py` | Version resolution: properties, dependencyManagement, imported BOMs, remote parents, multi-module, one property moving several artifacts, and what must *not* count (plugin dependencies, unused managed entries) |
-| `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, prefix matching for dated releases, the price override |
+| `test_cost_tracking.py` | Concurrent writers do not lose updates, cost-file naming without env, LiteLLM-reported cost and unpriced token usage |
 | `test_config_discovery.py` | `.env` found in the project and in a parent, the environment winning over the file, the checkout fallback, checkout detection, and the helper-jar default |
 | `test_edits.py` | Search/replace: parsing blocks out of prose and fences, the path above a block and the run of blocks that inherits it, exact and indentation-tolerant matching, ambiguous and unmatched sections rejected rather than guessed, sequential edits, and elision detection |
 | `test_extract_class.py` | Which fenced block is the patch: a plan that quotes a snippet first, before/after replies, every Java type declaration, and the fallback when none declares one |
 | `test_werror.py` | The POM rewrite: every occurrence relaxed, comments and the default namespace preserved, no backup file, an unparseable POM survived |
 
-**Not covered:** the Java-version and Werror repairs, Docker handling, the
-provider SDK calls, and the Java helper's analysis. Changes there need manual
+**Not covered:** the Java-version and Werror repairs, Docker handling, live
+LiteLLM provider calls, and the Java helper's analysis. Changes there need manual
 verification — the single-case script is the cheapest route:
 
 ```bash
@@ -96,9 +96,11 @@ exceptions, so a repair may raise rather than inventing an error category.
 
 See [pipelines-and-prompts.md](pipelines-and-prompts.md#adding-a-pipeline).
 
-### A new provider
+### A different provider or model
 
-See [llm-layer.md](llm-layer.md#adding-a-provider).
+Set `LLM` to a LiteLLM `provider/model` identifier and add that provider's
+standard credentials or endpoint settings to the environment. See
+[LLM configuration](configuration.md#model).
 
 ## Conventions
 
@@ -130,10 +132,8 @@ src/update_workflow/
   edits.py                search/replace blocks: parse, apply, report failures
   spoon.py                bridge to the Java helper
   repairs/                one module per repairable category
-  llm/client.py           provider dispatch and cost accounting
-  llm/pricing.py          one price table for every provider
+  llm/client.py           LiteLLM dispatch and cost accounting
   llm/invoke.py           runs the client as a child process
-  llm/providers/          one module per model provider
   cli/                    `update-workflow fix`
 
 java/src/main/java/       Spoon/japicmp helper

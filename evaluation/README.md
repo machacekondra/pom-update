@@ -111,9 +111,24 @@ child can import `evaluation.case_runner`. The request is
 deleted in a `finally`. Every child is bounded by `COMMAND_TIMEOUT`, so a
 wedged case cannot block its worker forever.
 
-The child's stdout and stderr are relayed at INFO level under a `[LangGraph]`
-prefix, except the `UPDATE_WORKFLOW_GRAPH_RESULT=` line, which is parsed (the
-**last** such line wins). No result line, or a non-zero exit, raises.
+Case logs appear live on stderr with the first 12 characters of the breaking
+commit. At the default `LOG_LEVEL=INFO`, the harness shows case selection,
+Docker preparation, repair attempts, model requests, Maven rebuilds, and
+batch progress. Set `LOG_LEVEL=DEBUG` for artifact paths and repair tracebacks.
+
+On a compilation failure, the harness shows up to 10 distinct Maven errors
+with source locations and compiler details when available. It prints the
+full Maven log path for the initial failure and for each rebuild that still
+fails to compile.
+
+Spoon and japicmp report the API changes they matched to compiler errors and
+the files that refer to the failing code. At INFO, the harness shows the
+counts and up to 10 findings of each kind. DEBUG also prints the helper's
+full JSON response and Java diagnostics.
+
+The runner captures stdout and parses the last
+`UPDATE_WORKFLOW_GRAPH_RESULT=` line. A missing result line or a nonzero
+exit is reported as a case failure.
 
 A failing case is logged with its traceback and counted as incomplete; the rest
 of the batch continues. The process exits `0` only when every selected case
@@ -176,8 +191,8 @@ deltas, and tokens and cost from the matching `costs_<model>_*.json` files.
 With more than one model it adds a side-by-side comparison, which is the point
 — the nine `PIPELINE` variants exist to be compared.
 
-A model nobody has priced prints `unpriced` rather than `$0.0000`, so a
-missing price table is not mistaken for a free run.
+If LiteLLM cannot report a model's cost, the report prints `unpriced` rather
+than `$0.0000`. Token counts are still included for those calls.
 
 ### Result metrics
 
@@ -219,11 +234,11 @@ having to opt in.
 
 ## Single-case helper
 
-`scripts/run-bump-case.sh <40-char-commit>.json` runs one upstream BUMP case
+`evaluation/run-bump-case.sh <40-char-commit>.json` runs one upstream BUMP case
 end to end:
 
 ```bash
-./scripts/run-bump-case.sh 0305beafdecb0b28f7c94264ed20cdc4e41ff067.json
+./evaluation/run-bump-case.sh 0305beafdecb0b28f7c94264ed20cdc4e41ff067.json
 ```
 
 It validates the filename shape, downloads the record from

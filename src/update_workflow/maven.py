@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import re
+from itertools import islice
 from pathlib import Path
 from typing import Any
+
+LOG = logging.getLogger(__name__)
+MAX_LOGGED_MAVEN_ERRORS = 10
 
 JAVA_CLASS_VERSIONS = {
     "45.0": "Java 1.0", "45.3": "Java 1.1", "46.0": "Java 1.2",
@@ -49,6 +54,48 @@ def classify_log(log_path: str | Path) -> str:
         if pattern.search(content):
             return category
     return "UNKNOWN_FAILURE"
+
+
+def log_compilation_errors(log_path: str | Path) -> None:
+    """Show compiler messages and their indented details in the console."""
+    if not LOG.isEnabledFor(logging.INFO):
+        return
+
+    diagnostics: dict[str, dict[str, None]] = {}
+    maven_errors: dict[str, dict[str, None]] = {}
+    details: dict[str, None] | None = None
+    try:
+        with Path(log_path).open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                _, marker, payload = line.partition("[ERROR] ")
+                message = payload if marker else line
+                if ERROR_LINE_RE.search(line):
+                    # Maven often prints the same diagnostic again in its summary.
+                    details = diagnostics.setdefault(message.strip(), {})
+                elif details is not None and message.startswith((" ", "\t")):
+                    if detail := message.strip():
+                        details.setdefault(detail, None)
+                else:
+                    details = None
+                    # Some compiler failures, such as an invalid target release,
+                    # have no source location.
+                    if marker and (error := message.strip()):
+                        maven_errors.setdefault(error, {})
+    except OSError as error:
+        LOG.debug("Could not read Maven diagnostics from %s (%s)", log_path, error)
+        return
+
+    errors = diagnostics or maven_errors
+    if not errors:
+        LOG.info("No compiler diagnostics found. Full Maven log at %s", log_path)
+        return
+
+    LOG.info("Showing %d of %d Maven errors. Full log at %s",
+             min(len(errors), MAX_LOGGED_MAVEN_ERRORS), len(errors), log_path)
+    for message, details in islice(errors.items(), MAX_LOGGED_MAVEN_ERRORS):
+        LOG.info("Maven error: %s", message)
+        for detail in details:
+            LOG.info("  %s", detail)
 
 
 def parse_maven_errors(log_path: Path) -> dict[str, list[dict[str, Any]]]:

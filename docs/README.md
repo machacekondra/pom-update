@@ -10,7 +10,7 @@ These pages explain how it is put together and why.
 | [Workflow graph](workflow-graph.md) | LangGraph nodes, state schema, routing rules, failure categories, checkpointing |
 | [Repair strategies](repairs.md) | What each repair node does |
 | [The prompt](pipelines-and-prompts.md) | Prompt construction, the API diff, response extraction |
-| [LLM layer](llm-layer.md) | Provider dispatch, the subprocess boundary, cost accounting |
+| [LLM layer](llm-layer.md) | LiteLLM requests, the subprocess boundary, cost accounting |
 | [Java helper](java-helper.md) | The Spoon/japicmp process, its JSON protocol, building it |
 | [Local CLI](cli.md) | `update-workflow fix`: detection, sandboxing, applying the patch |
 | [Configuration](configuration.md) | Every environment variable, where it is read, what it affects |

@@ -39,10 +39,10 @@ def _load_json(path: Path) -> dict[str, Any]:
 def _cost_files(root: Path, model: str) -> list[Path]:
     """Cost files for a model.
 
-    The output folder spells a model `a-b` and the cost file spells it `a_b`,
-    so both separators have to be tried. The trailing glob keeps picking up
-    the older `costs_<model>_<pipeline>.json` files from before the pipelines
-    were removed, so an existing output tree still reports its spend.
+    Current output and cost files both spell `/` as `-`. The underscore
+    variant keeps older cost files readable. The trailing glob also picks up
+    `costs_<model>_<pipeline>.json` files from before the pipelines were
+    removed, so an existing output tree still reports its spend.
     """
     seen: dict[Path, None] = {}
     for spelling in {model, model.replace("-", "_")}:
@@ -86,7 +86,13 @@ def summarise(results: dict[str, Any], incomplete: dict[str, Any],
                 continue
             tokens += model_costs.get("total_tokens", 0)
             cost += model_costs.get("total_cost", 0.0)
-            priced = priced or model_costs.get("total_cost", 0.0) > 0
+            # New records carry an explicit marker for a usable LiteLLM cost.
+            # Older records have no marker, so fall back to their total.
+            cost_known = model_costs.get("cost_known")
+            priced = priced or (
+                cost_known if isinstance(cost_known, bool)
+                else model_costs.get("total_cost", 0.0) > 0
+            )
 
     return {
         "cases": len(results),
@@ -99,7 +105,7 @@ def summarise(results: dict[str, Any], incomplete: dict[str, Any],
         "errors": totals,
         "tokens": tokens,
         "cost": round(cost, 4),
-        # Distinguishes "this run was free" from "nobody priced this model".
+        # Distinguishes a LiteLLM-reported charge from an unpriced call.
         "costKnown": priced,
     }
 

@@ -52,23 +52,31 @@ Anything else is false.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LLM_TYPE` | *(required)* | `openai`, `anthropic`, `google`, or `openrouter` |
-| `LLM` | *(required)* | Model name; also names the output folder and results file, with `/` → `-` |
-| `API_KEY` | | OpenAI key |
-| `API_KEY_ORGANIZATION` | | OpenAI organization, optional |
-| `ANTHROPIC_API_KEY` | | Anthropic key |
-| `GOOGLE_API_KEY` | | Gemini key |
-| `OPENROUTER_API_KEY` | | OpenRouter key |
-| `OPENROUTER_PROVIDER` | | Pin one upstream provider, with fallbacks disabled |
-| `MAX_TOKEN` | `4096` | Output token cap; Anthropic clamps it to 8192 |
-| `LLM_TEMP` | `0` | Temperature; ignored by `gpt-5`/`gpt-6` and `o*` models |
-| `TIMEOUT` | `600` in code, `120` in `.env.example` | Per-request timeout, OpenAI only |
-| `LLM_PRICE_PROMPT` | *(table)* | Override the prompt rate, USD per million tokens |
-| `LLM_PRICE_COMPLETION` | *(table)* | Override the completion rate, USD per million tokens |
+| `LLM` | *(required)* | LiteLLM model identifier in `provider/model` form. Also names the output folder and results file, with `/` → `-` |
+| Provider credentials | | Set the provider's standard LiteLLM environment variable, such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` |
+| `MAX_TOKEN` | `4096` | Output token cap |
+| `LLM_TEMP` | `0` | Temperature; omitted for OpenAI reasoning models that do not accept it |
+| `TIMEOUT` | `600` in code, `120` in `.env.example` | Per-request timeout |
 
-The two price overrides exist because `llm/pricing.py` carries list prices
-that go stale. Set them when the built-in number is wrong or your model is not
-listed; an unlisted model still reports token counts, with cost left at 0.0.
+The project uses the LiteLLM Python SDK directly. Set `LLM` to the full
+provider/model identifier and configure that provider's standard credentials
+and endpoint variables. LiteLLM's per-call reported cost is saved when
+available; otherwise the run still records token counts and is shown as
+unpriced. The project does not keep its own model price table.
+
+For example, to call an OpenAI model:
+
+```ini
+LLM=openai/gpt-6-luna
+OPENAI_API_KEY=...
+```
+
+For a local Ollama model, use:
+
+```ini
+LLM=ollama/llama3.2
+OLLAMA_API_BASE=http://localhost:11434
+```
 
 Empty strings are treated as unset for the numeric settings.
 
@@ -105,8 +113,8 @@ costs_<model>.json                          token/cost accounting (see below)
 
 Read the first two with `python -m evaluation.report`.
 
-`<model>` is `LLM` with `/` replaced by `-`; the cost file replaces it with
-`_`. The cost file is written in `config.working_directory()`: the repository
+`<model>` is `LLM` with `/` replaced by `-`. The cost file uses the same
+spelling. It is written in `config.working_directory()`: the repository
 root in a checkout -- which is where `python -m evaluation.report` looks for
 it -- and the directory you invoked the tool from otherwise. The CLI writes
 its patch folder into a temp workspace that is deleted when it exits.
@@ -114,9 +122,8 @@ its patch folder into a temp workspace that is deleted when it exits.
 ## Minimal working `.env`
 
 ```ini
-LLM_TYPE=openai
-LLM=gpt-6-luna
-API_KEY=sk-…
+LLM=openai/gpt-6-luna
+OPENAI_API_KEY=sk-…
 MAX_ATTEMPT=3
 ```
 

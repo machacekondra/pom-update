@@ -17,44 +17,42 @@ from update_workflow import config
 
 @pytest.fixture
 def unset_llm(monkeypatch):
-    for name in ("LLM_TYPE", "LLM", "API_KEY"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("LLM", raising=False)
 
 
 def test_env_file_is_found_in_the_project_itself(tmp_path, unset_llm, monkeypatch):
     monkeypatch.setattr(config, "CHECKOUT_ROOT", None)
-    (tmp_path / ".env").write_text("LLM_TYPE=openai\nLLM=gpt-6-luna\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("LLM=openai/gpt-6-luna\n", encoding="utf-8")
 
     # The path, not just the values: a developer's own checkout usually has a
-    # .env too, so asserting only that LLM_TYPE ended up set would pass even
+    # .env too, so asserting only that LLM ended up set would pass even
     # if the search had ignored `start` entirely and read that one.
     assert config.env_file(tmp_path) == tmp_path / ".env"
 
     config.load_config(tmp_path)
-    assert config.os.getenv("LLM_TYPE") == "openai"
-    assert config.os.getenv("LLM") == "gpt-6-luna"
+    assert config.os.getenv("LLM") == "openai/gpt-6-luna"
 
 
 def test_env_file_is_found_in_a_parent_directory(tmp_path, unset_llm, monkeypatch):
     monkeypatch.setattr(config, "CHECKOUT_ROOT", None)
-    (tmp_path / ".env").write_text("LLM_TYPE=anthropic\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("LLM=anthropic/claude-sonnet-5\n", encoding="utf-8")
     module = tmp_path / "services" / "api"
     module.mkdir(parents=True)
 
     assert config.env_file(module) == tmp_path / ".env"
 
     config.load_config(module)
-    assert config.os.getenv("LLM_TYPE") == "anthropic"
+    assert config.os.getenv("LLM") == "anthropic/claude-sonnet-5"
 
 
 def test_the_environment_wins_over_the_file(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CHECKOUT_ROOT", None)
-    monkeypatch.setenv("LLM_TYPE", "google")
-    (tmp_path / ".env").write_text("LLM_TYPE=openai\n", encoding="utf-8")
+    monkeypatch.setenv("LLM", "gemini/gemini-2.5-flash")
+    (tmp_path / ".env").write_text("LLM=openai/gpt-6-luna\n", encoding="utf-8")
 
     config.load_config(tmp_path)
 
-    assert config.os.getenv("LLM_TYPE") == "google"
+    assert config.os.getenv("LLM") == "gemini/gemini-2.5-flash"
 
 
 def test_no_env_file_anywhere_is_not_an_error(tmp_path, unset_llm, monkeypatch):
@@ -69,7 +67,7 @@ def test_the_checkout_env_is_the_fallback(tmp_path, unset_llm, monkeypatch):
     """A benchmark run has no .env beside the case; the repo's one applies."""
     checkout = tmp_path / "repo"
     checkout.mkdir()
-    (checkout / ".env").write_text("LLM_TYPE=openrouter\n", encoding="utf-8")
+    (checkout / ".env").write_text("LLM=openrouter/anthropic/claude-sonnet-5\n", encoding="utf-8")
     monkeypatch.setattr(config, "CHECKOUT_ROOT", checkout)
     elsewhere = tmp_path / "somewhere" / "deep"
     elsewhere.mkdir(parents=True)

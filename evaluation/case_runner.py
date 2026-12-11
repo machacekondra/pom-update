@@ -74,21 +74,24 @@ def run(request: dict[str, Any], checkpointer: Any) -> dict[str, Any]:
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(message)s",
-        # stdout carries the result protocol line; logs must not touch it.
-        stream=sys.stderr,
-    )
     if len(sys.argv) != 2:
         raise SystemExit("Usage: python -m evaluation.case_runner <case-request.json>")
 
     request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    commit = str(request["breakingUpdate"]["breakingCommit"])
+    # The batch runner inherits stderr so progress is visible while stdout
+    # carries the result protocol.
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s [%(case_id)s] %(message)s",
+        defaults={"case_id": commit[:12]},
+    ))
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(), handlers=[handler])
 
     if os.getenv("CHECKPOINT", "true").strip().lower() in {"1", "true", "yes", "on"}:
-        commit = str(request["breakingUpdate"]["breakingCommit"])
         checkpoint_dir = Path(request["pipeline"]["outPutPatchFolder"]) / commit
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        LOG.debug("Using SQLite checkpoint in %s", checkpoint_dir)
         with SqliteSaver.from_conn_string(str(checkpoint_dir / "checkpoint.sqlite")) as saver:
             final_state = run(request, saver)
     else:

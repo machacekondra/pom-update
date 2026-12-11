@@ -1,4 +1,4 @@
-"""Cost accounting: concurrency safety and price-table lookups."""
+"""Usage accounting: concurrency safety and LiteLLM-reported cost."""
 
 import fcntl
 import json
@@ -6,9 +6,12 @@ import subprocess
 import sys
 
 from update_workflow.llm import client
-from update_workflow.llm.client import COST_FIELDS, LLMResolver, update_costs
-from update_workflow.llm.pricing import rates_for, usage_for
-from update_workflow.llm.providers.openrouter import OpenRouterModels
+from update_workflow.llm.client import (
+    COST_FIELDS,
+    LLMResolver,
+    update_costs,
+    usage_from_litellm_response,
+)
 
 WRITER = """\
 import sys
@@ -74,47 +77,22 @@ def test_cost_file_name_survives_missing_env(monkeypatch):
     assert LLMResolver().file_path == "costs_unknown-model.json"
 
 
-def test_known_model_counts_completion_cost_once():
-    usage = OpenRouterModels.token_cost(
+def test_litellm_reported_cost_is_recorded():
+    usage = usage_from_litellm_response(
         {"usage": {"prompt_tokens": 0, "completion_tokens": 1_000_000, "cost": 0.41}},
-        "deepseek/deepseek-v3.2-exp",
     )
     assert usage["total_cost"] == 0.41
+    assert usage["cost_known"] is True
 
 
-def test_unknown_model_reports_tokens_without_raising():
-    """Tokens are always known; an unlisted price must not kill the case."""
-    usage = OpenRouterModels.token_cost(
-        {"usage": {"prompt_tokens": 10, "completion_tokens": 5}},
-        "gpt-5.6-sol",
+def test_missing_litellm_cost_keeps_token_counts_unpriced():
+    """Tokens remain available when LiteLLM has no price for the model."""
+    usage = usage_from_litellm_response(
+        {
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            "_hidden_params": {"response_cost": 0.0},
+        },
     )
     assert usage["total_tokens"] == 15
     assert usage["total_cost"] == 0.0
-
-
-def test_a_dated_release_picks_up_its_family_rate():
-    """OpenAI dated model IDs resolve to their family rate."""
-    assert rates_for("gpt-6-luna-2026-12-01") == rates_for("gpt-6-luna")
-
-
-def test_flagship_rate_exceeds_lower_cost_model_rate():
-    assert rates_for("gpt-6.2-astra")["prompt"] > rates_for("gpt-6.2-sol")["prompt"]
-
-
-def test_an_environment_override_beats_the_table(monkeypatch):
-    """The escape hatch for a stale price or an unlisted model."""
-    monkeypatch.setenv("LLM_PRICE_PROMPT", "1.0")
-    monkeypatch.setenv("LLM_PRICE_COMPLETION", "2.0")
-
-    usage = usage_for("vendor/not-in-the-table", 1_000_000, 1_000_000)
-
-    assert usage["prompt_cost"] == 1.0
-    assert usage["completion_cost"] == 2.0
-
-
-def test_a_malformed_override_falls_back_rather_than_raising(monkeypatch):
-    monkeypatch.setenv("LLM_PRICE_PROMPT", "free, obviously")
-
-    usage = usage_for("gpt-6-luna", 1_000_000, 0)
-
-    assert usage["prompt_cost"] == 0.20
+    assert usage["cost_known"] is False
