@@ -41,7 +41,8 @@ def repair_java_version(state: dict[str, Any]) -> dict[str, Any]:
     _update_workflow_java_versions(project, 17)
     image = create_java_version_image(project, mapped_java)
     new_log_path = project.parent / "output.log"
-    reproduce(image, project, new_log_path, DOCKER_BUILD_RETRIES)
+    reproduce(image, project, new_log_path, DOCKER_BUILD_RETRIES,
+              test_locale=state.get("mavenTestLocale"))
     commit_changes(project, "Java version incompatibility repair")
     return {
         "failureCategory": classify_log(new_log_path),

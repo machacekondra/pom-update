@@ -22,6 +22,7 @@ from ..prompts import (
     retry_prompt,
 )
 from ..spoon import extract_spoon_japicmp
+from ._alignment import repair_local_alignment
 from ._common import prepare
 
 
@@ -249,6 +250,13 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     category = state["failureCategory"]
     previous_category = state.get("previousFailureCategory")
     prior_attempt = max(0, int(state.get("attemptNumber", 1)) - 1)
+
+    if state.get("buildMode") == "local" and "class file for " in log_path.read_text(
+        encoding="utf-8", errors="replace",
+    ):
+        aligned = repair_local_alignment(state)
+        if aligned is not None:
+            return aligned
 
     if previous_category != category:
         previous_category = category

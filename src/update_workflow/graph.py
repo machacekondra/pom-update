@@ -76,6 +76,7 @@ class RepairState(TypedDict, total=False):
     dockerImage: str
     logFilePath: str
     patchFolder: str
+    mavenTestLocale: str
     originalFailureCategory: str
     failureCategory: str
     previousFailureCategory: str | None
@@ -148,6 +149,8 @@ def record_attempt(state: RepairState) -> dict[str, Any]:
     }
     if state.get("lastError"):
         attempt["error"] = state["lastError"]
+    if locale := state.get("mavenTestLocale"):
+        attempt["mavenTestLocale"] = locale
     LOG.info("Repair attempt %d result: %s", attempt["index"], category)
     if category == "COMPILATION_FAILURE" and (log_path := state.get("logFilePath")):
         log_compilation_errors(log_path)

@@ -61,6 +61,7 @@ declared here**, so adding a field to the state means adding it to the schema.
 | `dockerImage` | `str` | Moves with each repair — a rebuild commits a new image |
 | `logFilePath` | `str` | Moves with each repair — each rebuild writes a new log |
 | `patchFolder` | `str` | `.../patches/patchN` for this run |
+| `mavenTestLocale` | `str` | Locale requested by the test repair and applied to later Maven rebuilds |
 | `originalFailureCategory` | `str` | What `classify` saw; never changes |
 | `failureCategory` | `str` | Current category; repairs return a new one |
 | `previousFailureCategory` | `str \| None` | Drives branch creation in repairs |

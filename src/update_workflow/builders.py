@@ -12,6 +12,7 @@ patch, build, hand back a log. This is that seam.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -19,6 +20,7 @@ from typing import Any, Protocol
 
 from .config import command_timeout
 from .docker import commit_project_to_image, ensure_image, reproduce
+from .jvm_locale import jvm_locale_options
 from .maven import maven_settings_args
 from .process import run
 
@@ -47,6 +49,7 @@ class DockerBuilder:
     """Build inside the benchmark's reproduction image."""
 
     image: str
+    test_locale: str | None = None
 
     def build(self, project: Path, log_path: Path) -> BuildResult:
         LOG.info("Preparing Docker image for Maven rebuild")
@@ -54,7 +57,7 @@ class DockerBuilder:
         updated = commit_project_to_image(self.image, project) or self.image
         LOG.info("Running Maven tests in Docker")
         started = monotonic()
-        reproduce(updated, project, log_path, DOCKER_BUILD_RETRIES)
+        reproduce(updated, project, log_path, DOCKER_BUILD_RETRIES, test_locale=self.test_locale)
         LOG.info("Maven rebuild finished in %.1fs", monotonic() - started)
         LOG.debug("Saved Maven log to %s", log_path)
         return BuildResult(log_path=log_path, docker_image=updated)
@@ -70,12 +73,20 @@ class LocalBuilder:
     maven: str = "mvn"
     #: `mvn --settings` file, for a mirror, proxy or private repository.
     settings: str | None = None
+    test_locale: str | None = None
 
     def build(self, project: Path, log_path: Path) -> BuildResult:
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        env = None
+        if self.test_locale:
+            env = os.environ.copy()
+            existing = env.get("JAVA_TOOL_OPTIONS", "")
+            options = jvm_locale_options(self.test_locale)
+            env["JAVA_TOOL_OPTIONS"] = f"{existing} {options}".strip()
         completed = run(
             [self.maven, *maven_settings_args(self.settings), *MAVEN_BUILD_ARGS],
             cwd=project,
+            env=env,
             check=False,
             timeout=command_timeout(),
         )
@@ -95,5 +106,6 @@ def builder_for(state: dict[str, Any]) -> Builder:
         return LocalBuilder(
             maven=state.get("mavenExecutable", "mvn"),
             settings=state.get("mavenSettings"),
+            test_locale=state.get("mavenTestLocale"),
         )
-    return DockerBuilder(image=state["dockerImage"])
+    return DockerBuilder(image=state["dockerImage"], test_locale=state.get("mavenTestLocale"))

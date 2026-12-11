@@ -6,6 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from .jvm_locale import jvm_locale_options
 from .process import run
 
 
@@ -87,11 +88,21 @@ def create_java_version_image(project: Path, java_version: str) -> str:
         docker_command(["rm", "-f", container], check=False)
 
 
-def reproduce(image: str, project: Path, log_path: Path, max_attempts: int) -> None:
+def reproduce(image: str, project: Path, log_path: Path, max_attempts: int, *,
+              test_locale: str | None = None) -> None:
     ensure_image(image)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     project_name = project.resolve().name
-    command = "set -o pipefail && mvn test -Dcheckstyle.skip=true -Dpmd.skip=true -B | tee mavenLog.log"
+    env_args = []
+    maven_env = ""
+    if test_locale:
+        env_args = ["--env", f"UPDATE_WORKFLOW_LOCALE_OPTIONS={jvm_locale_options(test_locale)}"]
+        # Keep the image's JVM options and add the locale only to the Maven process.
+        maven_env = 'JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }$UPDATE_WORKFLOW_LOCALE_OPTIONS" '
+    command = (
+        f"set -o pipefail && {maven_env}"
+        "mvn test -Dcheckstyle.skip=true -Dpmd.skip=true -B | tee mavenLog.log"
+    )
     attempts = max(1, max_attempts)
     for attempt in range(1, attempts + 1):
         # Retries exist to absorb transient Docker failures only. A build that
@@ -100,7 +111,7 @@ def reproduce(image: str, project: Path, log_path: Path, max_attempts: int) -> N
         # same sources `attempts` times and keep only the last log.
         try:
             container = docker_command([
-                "create", "--workdir", f"/{project_name}", image,
+                "create", "--workdir", f"/{project_name}", *env_args, image,
                 "sh", "-c", command,
             ]).stdout.strip()
             if not container:

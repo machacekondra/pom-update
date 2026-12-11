@@ -18,6 +18,7 @@ from typing import Any
 
 from ..config import load_config
 from ..graph import build_graph
+from ..jvm_locale import jvm_locale_options
 from ..maven import classify_log
 from ..process import run
 from .detect import DependencyBump, detect_bump
@@ -269,14 +270,21 @@ def _report(final: dict[str, Any], project: Path, sandbox: Path,
     attempts = final.get("attempts", [])
     succeeded = any(attempt["successful"] for attempt in attempts)
     changes = _changed_files(project, sandbox)
+    locale = final.get("mavenTestLocale")
+    if locale:
+        options = jvm_locale_options(locale)
+        print(f'\nMaven test locale {locale}. To reproduce, set JAVA_TOOL_OPTIONS="{options}".')
 
     if not changes:
         # A green build with nothing changed is not a repair -- it means the
         # failure did not reproduce in the sandbox. Say which of the two
         # happened rather than reporting both as "no repair found".
         if succeeded:
-            print("\nthe build passes in the sandbox without any change; "
-                  "nothing to apply")
+            if locale:
+                print("\nThe build passes with the selected test locale. No files to apply.")
+            else:
+                print("\nthe build passes in the sandbox without any change; "
+                      "nothing to apply")
             return 0
         print(f"\nno repair found after {len(attempts)} attempt(s)")
         for attempt in attempts:

@@ -22,6 +22,11 @@ unchanged, which is what the early "nothing to do" exits want.
 
 `repairs/compilation.py` handles compiler errors.
 
+For a missing class file in a local build, the workflow first checks whether
+Maven selected a conflicting version of a direct dependency of the upgraded
+library. When it can align those versions in the root POM, it rebuilds before
+asking the model to edit source code.
+
 ### Steps
 
 1. **Branch.** If the category changed since the last attempt, create
@@ -162,11 +167,24 @@ details and stack frames. The prompt includes related application sources,
 relevant POMs, and any failing test sources found in the checkout. A follow-up
 to a compilation fix also includes the original build errors when available.
 
-The model can edit application Java files and change existing dependency
-versions in the supplied POMs. Test sources are read-only. The POM check
-protects the requested dependency and rejects changes outside eligible version
-values. The same Maven build runs after the patch, and the result feeds back
+On a local run with a class loading or initialization error, the workflow
+checks the Maven dependency tree for companion version conflicts. Its POM
+repair can align an existing version or pin a transitive dependency from the
+same group as the upgrade. It uses the version shown under the upgraded
+library in the Maven tree and rebuilds before asking for model edits.
+
+If the workflow asks the model for a repair, the model can edit application
+Java files and change existing dependency versions in the supplied POMs.
+Test sources are read-only. The POM check protects the requested dependency
+version and logs a rejected POM diff at DEBUG. The rebuild result feeds back
 into the graph within the configured attempt budget.
+
+For a locale mismatch, the model can reply with `TEST_LOCALE=en-GB` on the
+first line. The workflow also translates a Surefire `argLine` edit that only
+adds the two literal language and country flags. Both forms set
+`JAVA_TOOL_OPTIONS` for Maven and its test JVMs, including later rebuilds of
+the same case. The POM retains its existing Surefire configuration. The CLI
+prints the locale and the options to reproduce the run.
 
 The benchmark accepts cases that start with a compilation or test failure.
 The CLI classifies the initial local build and can start in any supported

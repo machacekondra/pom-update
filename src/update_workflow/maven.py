@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 from itertools import islice
 from pathlib import Path
 from typing import Any
+
+from .config import command_timeout
+from .process import run
 
 LOG = logging.getLogger(__name__)
 MAX_LOGGED_MAVEN_ERRORS = 10
@@ -36,6 +40,7 @@ FAILURE_PATTERNS = [
 ERROR_LINE_RE = re.compile(r"\[ERROR\] .*?:\[(\d+),\d+\]")
 ERROR_PATH_RE = re.compile(r"/[^:/]+(/[^\[\]:]+)")
 JAVA_VERSION_RE = re.compile(r"class file has wrong version (\d+\.\d+), should be (\d+\.\d+)", re.I)
+DEPENDENCY_TREE_ENTRY = re.compile(r"^\[INFO\] ((?:\|  |   )*)(?:\+- |\\- )(.+)$")
 
 
 def maven_settings_args(settings: str | Path | None) -> list[str]:
@@ -46,6 +51,58 @@ def maven_settings_args(settings: str | Path | None) -> list[str]:
     repository lookup and the jar downloads alike.
     """
     return ["--settings", str(settings)] if settings else []
+
+
+def _companion_conflicts(tree: str, upgraded: tuple[str, str, str]) -> dict[tuple[str, str], tuple[str, str]]:
+    """Map a conflicting direct child of the upgrade to (selected, required) versions."""
+    group, artifact, version = upgraded
+    depth_of_upgrade: int | None = None
+    conflicts: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for line in tree.splitlines():
+        match = DEPENDENCY_TREE_ENTRY.match(line)
+        if not match:
+            continue
+        indent, entry = match.groups()
+        depth = len(indent) // 3
+        coordinate, _, omission = entry.lstrip("(").partition(" - ")
+        parts = coordinate.split(":")
+        if len(parts) < 5:
+            depth_of_upgrade = None
+            continue
+        child_group, child_artifact = parts[:2]
+        child_version = parts[-2]
+        if (child_group, child_artifact, child_version) == (group, artifact, version) and not omission:
+            depth_of_upgrade = depth
+            continue
+        if depth_of_upgrade is None or depth <= depth_of_upgrade:
+            depth_of_upgrade = None
+            continue
+        if depth != depth_of_upgrade + 1 or len(parts) != 5 or parts[2] != "jar":
+            continue
+        selected = re.fullmatch(r"omitted for conflict with ([\w.+-]+)\)", omission)
+        if selected and re.fullmatch(r"[\w.+-]+", child_version):
+            conflicts.setdefault((child_group, child_artifact), set()).add((selected[1], child_version))
+    # A reactor can report different resolutions in different modules.
+    return {key: next(iter(versions)) for key, versions in conflicts.items() if len(versions) == 1}
+
+
+def maven_companion_conflicts(project: Path, upgraded: tuple[str, str, str], *,
+                              maven: str, settings: str | None) -> dict[tuple[str, str], tuple[str, str]]:
+    """Read Maven's selected versions for direct dependencies of the upgraded library."""
+    command = [
+        maven, *maven_settings_args(settings), "-B", "-Dstyle.color=never",
+        "org.apache.maven.plugins:maven-dependency-plugin:3.11.0:tree",
+        "-Dverbose",
+    ]
+    try:
+        process = run(command, cwd=project, check=False, timeout=min(60, command_timeout()))
+    except (OSError, subprocess.TimeoutExpired) as error:
+        LOG.debug("Could not read the Maven dependency tree: %s", error)
+        return {}
+    if process.returncode:
+        LOG.debug("Maven dependency tree failed: %s", (process.stdout + process.stderr)[-2000:])
+        return {}
+    return _companion_conflicts(process.stdout, upgraded)
 
 
 def classify_log(log_path: str | Path) -> str:
