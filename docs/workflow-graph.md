@@ -5,33 +5,84 @@ repair case.
 
 ## Shape
 
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	classify(classify)
+	initialize(initialize)
+	repair_java_version(repair_java_version)
+	repair_werror(repair_werror)
+	repair_compilation(repair_compilation)
+	repair_test_failure(repair_test_failure)
+	record_attempt(record_attempt)
+	record_initial_failure(record_initial_failure)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> classify;
+	classify --> initialize;
+	initialize -. &nbsp;finish&nbsp; .-> __end__;
+	initialize -. &nbsp;record_initial&nbsp; .-> record_initial_failure;
+	initialize -.-> repair_compilation;
+	initialize -.-> repair_java_version;
+	initialize -.-> repair_test_failure;
+	initialize -.-> repair_werror;
+	record_attempt -. &nbsp;finish&nbsp; .-> __end__;
+	record_attempt -.-> repair_compilation;
+	record_attempt -.-> repair_java_version;
+	record_attempt -.-> repair_test_failure;
+	record_attempt -.-> repair_werror;
+	repair_compilation --> record_attempt;
+	repair_java_version --> record_attempt;
+	repair_test_failure --> record_attempt;
+	repair_werror --> record_attempt;
+	record_initial_failure --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
 ```
-START
-  |
-classify                 (read the Maven log, pick a category)
-  |
-initialize               (create output/<commit>/patches/patchN)
-  |
-  +-- route_after_initialization
-        |-- BUILD_SUCCESS ........................ END
-        |-- maxAttempts < 1 ...................... END
-        |-- JAVA_VERSION_FAILURE ... repair_java_version --+
-        |-- WERROR_FAILURE ......... repair_werror --------+
-        |-- COMPILATION_FAILURE .... repair_compilation ---+
-        |-- TEST_FAILURE ........... repair_test_failure -+
-        |-- anything else .......... record_initial_failure -> END
-                                                           |
-                                                     record_attempt
-                                                           |
-                                                +-- route_after_repair
-                                                      |-- terminal category ... END
-                                                      |-- attempts exhausted .. END
-                                                      |-- no repair node ...... END
-                                                      |-- repairable .......... back to its node
-```
+
+Dotted arrows show conditional routes. See [routing rules](#routing-rules)
+for the conditions that select each path.
 
 `build_graph(checkpointer=None)` compiles and returns this. Both front ends
 call it; only the batch path passes a checkpointer.
+
+### Generate the diagram
+
+In Jupyter, select the project's `.venv` as the Python kernel if you installed
+the package there. If the active kernel raises `ModuleNotFoundError` for
+`update_workflow`, install the checkout in that kernel with this cell.
+
+```python
+%pip install -e .
+```
+
+Run the install cell from the repository root, or substitute the absolute
+path to the checkout for `.`. Restart the kernel after installing, then run
+the display cell.
+
+```python
+from IPython.display import Image, display
+
+from update_workflow.graph import build_graph
+
+graph = build_graph()
+display(Image(data=graph.get_graph().draw_mermaid_png()))
+```
+
+From the repository root, you can also print the Mermaid source with the
+project's Python environment.
+
+```bash
+.venv/bin/python -c 'from update_workflow.graph import build_graph; print(build_graph().get_graph().draw_mermaid())'
+```
+
+The PNG method uses Mermaid Ink by default. See the
+[LangGraph visualization guide](https://docs.langchain.com/oss/python/langgraph/graph-api-visualize#png).
 
 ## State schema
 
