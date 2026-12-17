@@ -72,14 +72,23 @@ def repair_werror(state: dict[str, Any]) -> dict[str, Any]:
     changed = []
     if "system modules path not set in conjunction with -source 11" in log_content:
         changed = _replace_werror_java_version(project)
-    new_log_path = log_path.parent / "output.log"
-    builder_for(state).build(project, new_log_path)
+    # Into this attempt's patch folder, like every other repair. Writing
+    # `output.log` beside the *input* log meant a second consecutive werror
+    # attempt resolved to the same path and overwrote the evidence of the
+    # first, and left the folder the attempt report points at empty.
+    new_log_path = Path(state["patchFolder"]) / "output.log"
+    built = builder_for(state).build(project, new_log_path)
     commit_changes(project, "Werror incompatibility repair")
     delta: dict[str, Any] = {
         "failureCategory": classify_log(new_log_path),
         "previousFailureCategory": "WERROR_FAILURE",
         "logFilePath": str(new_log_path),
     }
+    # Carry the rebuilt image forward, as the other repairs do. Discarding
+    # it left the state pointing at the pre-repair image while the image
+    # holding the relaxed POM was orphaned on the host.
+    if built.docker_image:
+        delta["dockerImage"] = built.docker_image
     if changed and state.get("captureAttemptDetails"):
         delta["repairNotes"] = [
             "Maven failed on a compiler warning about the Java 11 source level. "

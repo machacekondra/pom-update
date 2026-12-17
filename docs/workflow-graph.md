@@ -117,6 +117,7 @@ declared here**, so adding a field to the state means adding it to the schema.
 | `originalFailureCategory` | `str` | What `classify` saw; never changes |
 | `failureCategory` | `str` | Current category; repairs return a new one |
 | `previousFailureCategory` | `str \| None` | Drives branch creation in repairs |
+| `rejectedFrom` | `str \| None` | Category under repair when a reply was rejected; lets the next attempt go back to that repair |
 | `attemptNumber` | `int` | 1-based; incremented by `record_attempt` |
 | `attempts` | `list[dict]` | `Annotated[..., operator.add]` — nodes append |
 | `lastError` | `str` | Set by `_guarded` when a repair raises |
@@ -194,9 +195,25 @@ Produced by `maven.classify_log`, which scans the log for the **first** match in
 | --- | --- |
 | `BUILD_SUCCESS` | The rebuild passed |
 | `NOT_REPAIRED` | No errors to work on, or the model's patch was identical to the original |
-| `ERROR_MODEL_RESPONSE` | The repair rejected the model's edits |
 | `UNKNOWN_FAILURE` | No pattern matched the log |
 | `REPAIR_ERROR` | A repair node raised |
+
+### Retried — `ERROR_MODEL_RESPONSE`
+
+The repair rejected the model's reply: no usable edits, blocks that match
+nothing, or a POM change outside what the repair may touch. This is not a
+verdict on the case — models are sampled, and the same prompt can come back
+usable. The attempt is recorded with `lastError` explaining the rejection,
+and the next one goes back to the repair named by `rejectedFrom`, within the
+usual `maxAttempts`. With no `rejectedFrom`, or a budget already spent, it
+ends the case.
+
+A patch that *applied* but left more compiler errors than it found is treated
+the same way, by the compilation repair rather than by the router: the commit
+is reverted with `git reset --hard HEAD~1`, `lastError` records both counts,
+and the attempt keeps its original category so the loop asks again from the
+tree the attempt started on. Returning `NOT_REPAIRED` there would be terminal
+and would spend the whole remaining budget on one bad sample.
 
 ## Routing rules
 
@@ -207,11 +224,17 @@ Produced by `maven.classify_log`, which scans the log for the **first** match in
 4. Otherwise → `record_initial_failure` → END.
 
 `route_after_repair`:
-1. Category is terminal → END.
-2. `attemptNumber > maxAttempts` → END.
-3. A repair node exists → that node (possibly a *different* one than last
+1. `ERROR_MODEL_RESPONSE` → the repair node for `rejectedFrom`, unless the
+   attempt budget is spent or there is no such node → END.
+2. Category is terminal → END.
+3. `attemptNumber > maxAttempts` → END.
+4. A repair node exists → that node (possibly a *different* one than last
    time; repairs may reclassify).
-4. Otherwise → END.
+5. Otherwise → END.
+
+Re-entering a repair after a rejection restores `failureCategory` from
+`rejectedFrom` first, so the node, the recorded attempt input and the branch
+bookkeeping all see the build failure rather than the rejection.
 
 Because `record_attempt` increments `attemptNumber` after appending, a
 `maxAttempts` of 3 yields at most three repair attempts.

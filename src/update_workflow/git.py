@@ -35,15 +35,47 @@ def ensure_repository(project: Path, *, start_from_original: bool = True) -> Non
         run_git(project, "checkout", "-b", "original_status")
 
 
-def new_branch(project: Path, name: str) -> None:
-    exists = run_git(project, "branch", "--list", name).stdout.strip()
-    if exists:
-        return
+def branch_exists(project: Path, name: str) -> bool:
+    return run_git(project, "rev-parse", "--verify", "--quiet",
+                   f"refs/heads/{name}", check=False).returncode == 0
+
+
+def new_branch(project: Path, name: str) -> str:
+    """Commit what is on disk and switch to a fresh branch. Returns its name.
+
+    A name already taken gets a numeric suffix rather than being skipped.
+    Returning early on a name collision left the repair running on whatever
+    branch the previous one happened to leave checked out -- `repair_werror`
+    is a fixed name, so a werror -> compilation -> werror sequence quietly
+    committed the second werror fix onto the compilation branch.
+    """
+    unique, suffix = name, 2
+    while branch_exists(project, unique):
+        unique = f"{name}_{suffix}"
+        suffix += 1
     run_git(project, "add", "--all")
-    run_git(project, "commit", "--allow-empty", "-m", f"Committing changes to create branch {name}")
-    run_git(project, "checkout", "-b", name)
+    run_git(project, "commit", "--allow-empty", "-m", f"Committing changes to create branch {unique}")
+    run_git(project, "checkout", "-b", unique)
+    return unique
 
 
 def commit_changes(project: Path, message: str) -> None:
     run_git(project, "add", "--all")
     run_git(project, "commit", "--allow-empty", "-m", message)
+
+
+def revert_to_parent(project: Path) -> None:
+    """Drop the last commit and reset the working tree to its parent.
+
+    Used when a repair's rebuild came back worse than what it started from,
+    so the tree the next step sees is the one that was merely broken rather
+    than the one the repair broke further.
+
+    This discards the commit rather than recording an undo on top of it:
+    `ensure_repository` commits with no `.gitignore`, so Maven's `target/`
+    is tracked and a rebuild leaves the tree dirty -- which `git revert`
+    refuses to work on and `reset --hard` simply clears. The patch itself is
+    still readable afterwards in the attempt's patch folder, under
+    `original/`, `updated/` and `diffs/`.
+    """
+    run_git(project, "reset", "--hard", "HEAD~1")

@@ -90,3 +90,22 @@ def test_category_can_change_between_attempts(category, node):
 def test_zero_max_attempts_does_not_repair():
     state = {"failureCategory": "COMPILATION_FAILURE", "maxAttempts": 0}
     assert route_after_initialization(state) == "finish"
+
+
+def test_a_rejected_reply_goes_back_to_the_repair_it_came_from():
+    """One unusable reply used to end the case with the budget untouched."""
+    state = {"failureCategory": "ERROR_MODEL_RESPONSE", "rejectedFrom": "COMPILATION_FAILURE",
+             "attemptNumber": 2, "maxAttempts": 3}
+    assert route_after_repair(state) == "repair_compilation"
+
+
+def test_a_rejected_reply_still_respects_the_attempt_limit():
+    state = {"failureCategory": "ERROR_MODEL_RESPONSE", "rejectedFrom": "COMPILATION_FAILURE",
+             "attemptNumber": 4, "maxAttempts": 3}
+    assert route_after_repair(state) == "finish"
+
+
+def test_a_rejection_with_nowhere_to_go_back_to_finishes():
+    state = {"failureCategory": "ERROR_MODEL_RESPONSE", "rejectedFrom": "ENFORCER_FAILURE",
+             "attemptNumber": 1, "maxAttempts": 3}
+    assert route_after_repair(state) == "finish"

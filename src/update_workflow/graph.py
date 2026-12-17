@@ -45,6 +45,11 @@ UNIMPLEMENTED_CATEGORIES = {
 
 HANDLED_CATEGORIES = REPAIRABLE_CATEGORIES | UNIMPLEMENTED_CATEGORIES
 
+# Categories that end the case. `ERROR_MODEL_RESPONSE` is the one with an
+# exception: `route_after_repair` checks it *before* this set and sends the
+# case back to the repair named by `rejectedFrom` while attempts remain, so
+# one unusable reply does not decide a case on its own. It stays here
+# because that is still where it lands with nothing to go back to.
 TERMINAL_CATEGORIES = {
     "BUILD_SUCCESS",
     "NOT_REPAIRED",
@@ -89,6 +94,10 @@ class RepairState(TypedDict, total=False):
     originalFailureCategory: str
     failureCategory: str
     previousFailureCategory: str | None
+    #: The category a repair was working on when its model reply was
+    #: rejected, so the next attempt can go back to that repair rather than
+    #: treating the rejection itself as the case's verdict.
+    rejectedFrom: str | None
     attemptNumber: int
     attemptInput: AttemptInput
     repairNotes: list[str]
@@ -134,6 +143,12 @@ def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
     """
 
     def node(state: RepairState) -> dict[str, Any]:
+        # Re-entered after a rejected reply: the category under repair is
+        # the one that was rejected from, not the rejection. Restoring it
+        # keeps the node, the recorded attempt input and the branch
+        # bookkeeping all looking at the actual build failure.
+        if state.get("failureCategory") == "ERROR_MODEL_RESPONSE" and state.get("rejectedFrom"):
+            state = {**state, "failureCategory": state["rejectedFrom"]}
         LOG.info("Starting repair attempt %d/%d (%s)",
                  state.get("attemptNumber", 1), state.get("maxAttempts", 1),
                  state.get("failureCategory", name))
@@ -157,7 +172,10 @@ def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
                 "failureCategory": "REPAIR_ERROR",
                 "lastError": f"{name}: {type(error).__name__}: {error}",
             }
-        return {"patchFolder": attempt_state["patchFolder"], **details, **delta}
+        if delta.get("failureCategory") == "ERROR_MODEL_RESPONSE":
+            delta = {"rejectedFrom": state.get("failureCategory"), **delta}
+        return {"patchFolder": attempt_state["patchFolder"],
+                "rejectedFrom": None, **details, **delta}
 
     node.__name__ = name
     return node
@@ -216,10 +234,23 @@ def route_after_initialization(state: RepairState) -> str:
 
 def route_after_repair(state: RepairState) -> str:
     category = state["failureCategory"]
+    max_attempts = state.get("maxAttempts", 1)
+    exhausted = state["attemptNumber"] > max_attempts
+
+    if category == "ERROR_MODEL_RESPONSE":
+        # A reply we could not use says nothing about whether the case is
+        # repairable, and models are sampled. Going back to the repair that
+        # was rejected is what the remaining budget is for; stopping here
+        # ended the case on one bad reply with every attempt still unspent.
+        retry = repair_node_for(state.get("rejectedFrom") or "")
+        if retry is None or exhausted:
+            return "finish"
+        LOG.info("The model reply was rejected; asking again (attempt %d/%d)",
+                 state["attemptNumber"], max_attempts)
+        return retry
     if category in TERMINAL_CATEGORIES:
         return "finish"
-    max_attempts = state.get("maxAttempts", 1)
-    if state["attemptNumber"] > max_attempts:
+    if exhausted:
         LOG.info("Stopping because the repair attempt limit (%d) was reached", max_attempts)
         return "finish"
 

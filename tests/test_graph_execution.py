@@ -108,3 +108,42 @@ def test_unimplemented_category_records_one_attempt(monkeypatch, tmp_path):
     assert len(final["attempts"]) == 1
     assert final["attempts"][0]["failureCategory"] == "ENFORCER_FAILURE"
     assert final["attempts"][0]["successful"] is False
+
+
+def test_a_rejected_reply_is_retried_through_the_whole_graph(monkeypatch, tmp_path):
+    """Routing is only half of it: the node has to see the real category again.
+
+    A rejection used to end the case on the spot with the attempt budget
+    still unspent.
+    """
+    seen: list[str] = []
+
+    def picky_repair(state):
+        seen.append(state["failureCategory"])
+        if len(seen) < 3:
+            return {"failureCategory": "ERROR_MODEL_RESPONSE",
+                    "lastError": "Model reply rejected: no usable edits."}
+        return {"failureCategory": "BUILD_SUCCESS"}
+
+    _stub_scaffolding(monkeypatch, tmp_path)
+    monkeypatch.setattr(graph_module, "repair_compilation", picky_repair)
+
+    result = _invoke(tmp_path, max_attempts=3)
+
+    # The repair is re-entered looking at the build failure, not the rejection.
+    assert seen == ["COMPILATION_FAILURE"] * 3
+    categories = [attempt["failureCategory"] for attempt in result["attempts"]]
+    assert categories == ["ERROR_MODEL_RESPONSE", "ERROR_MODEL_RESPONSE", "BUILD_SUCCESS"]
+    assert result["attempts"][0]["error"] == "Model reply rejected: no usable edits."
+
+
+def test_rejections_cannot_outlive_the_attempt_budget(monkeypatch, tmp_path):
+    def always_rejects(_state):
+        return {"failureCategory": "ERROR_MODEL_RESPONSE", "lastError": "nope"}
+
+    _stub_scaffolding(monkeypatch, tmp_path)
+    monkeypatch.setattr(graph_module, "repair_compilation", always_rejects)
+
+    result = _invoke(tmp_path, max_attempts=2)
+
+    assert len(result["attempts"]) == 2

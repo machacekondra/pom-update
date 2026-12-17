@@ -4,6 +4,7 @@ import fcntl
 import json
 import subprocess
 import sys
+import types
 
 from update_workflow.llm import client
 from update_workflow.llm.client import (
@@ -96,3 +97,39 @@ def test_missing_litellm_cost_keeps_token_counts_unpriced():
     assert usage["total_tokens"] == 15
     assert usage["total_cost"] == 0.0
     assert usage["cost_known"] is False
+
+
+def test_a_corrupt_cost_file_does_not_stop_the_run(tmp_path):
+    """A half-written file from a killed worker must not fail the next call."""
+    from update_workflow.llm.client import COST_FIELDS, LLMResolver, update_costs
+
+    costs = tmp_path / "costs.json"
+    costs.write_text('{"m": {"total_tok', encoding="utf-8")
+
+    update_costs(LLMResolver(file_path=str(costs)), "m", {f: 1 for f in COST_FIELDS})
+
+    assert json.loads(costs.read_text(encoding="utf-8"))["m"]["total_tokens"] == 1
+    # The damaged text is parked, not thrown away.
+    assert (tmp_path / "costs.json.corrupt").read_text(encoding="utf-8") == '{"m": {"total_tok'
+
+
+def test_a_paid_reply_survives_an_unwritable_cost_file(tmp_path, monkeypatch):
+    """_record runs after the provider has answered and billed."""
+    from update_workflow.llm import client
+
+    monkeypatch.setattr(client, "load_config", lambda *a, **k: None)
+    monkeypatch.setenv("LLM", "openai/gpt-6-luna")
+
+    def exploding_update(*_args, **_kwargs):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(client, "update_costs", exploding_update)
+
+    fake = types.SimpleNamespace(
+        choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="the repair"))],
+        usage={"prompt_tokens": 10, "completion_tokens": 2},
+    )
+    monkeypatch.setitem(sys.modules, "litellm", types.SimpleNamespace(
+        completion=lambda **_kwargs: fake, suppress_debug_info=False))
+
+    assert client.get_llm_response("prompt", "f.txt") == "the repair"

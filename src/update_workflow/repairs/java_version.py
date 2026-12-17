@@ -40,9 +40,12 @@ def repair_java_version(state: dict[str, Any]) -> dict[str, Any]:
     # Patch before building the image, so the workflow changes are part of the
     # snapshot that gets rebuilt and graded. Applying them afterwards measured
     # the unpatched project and then recorded the patch as if it had been used.
-    _update_workflow_java_versions(project, 17)
+    # The release comes from the class file Maven rejected, not a constant:
+    # pinning the CI files to 17 while the image was built for the mapped
+    # version left the graded snapshot disagreeing with itself.
+    _update_workflow_java_versions(project, required_feature_release(mapped_java))
     image = create_java_version_image(project, mapped_java)
-    new_log_path = project.parent / "output.log"
+    new_log_path = Path(state["patchFolder"]) / "output.log"
     reproduce(image, project, new_log_path, DOCKER_BUILD_RETRIES,
               test_locale=state.get("mavenTestLocale"))
     commit_changes(project, "Java version incompatibility repair")
@@ -54,12 +57,31 @@ def repair_java_version(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: The feature release named by a `JAVA_CLASS_VERSIONS` value, e.g. "Java 21".
+#: "Java 1.4" and friends are pre-feature-release names and never clear the
+#: floor, so reading only the trailing number is enough.
+_MAPPED_RELEASE = re.compile(r"Java (?:1\.)?(\d+)")
+
+#: No project this repair touches is being moved below 17.
+MINIMUM_FEATURE_RELEASE = 17
+
+
+def required_feature_release(mapped_java: str, minimum: int = MINIMUM_FEATURE_RELEASE) -> int:
+    """The JDK feature release to put in the project's CI files."""
+    match = _MAPPED_RELEASE.fullmatch(mapped_java.strip())
+    return max(minimum, int(match[1])) if match else minimum
+
+
 def _update_workflow_java_versions(project: Path, new_version: int) -> None:
     patterns = [
         re.compile(r"(java:\s*\[)([^\]]*)(\])"),
         re.compile(r"(java_version:\s*\[)([^\]]*)(\])"),
         re.compile(r"(java-version:\s*\[)([^\]]*)(\])"),
-        re.compile(r"(java-version:\s*)(['\"]?)(\d+)(['\"]?)"),
+        # The whole version, not just its leading digits, and the same quote
+        # on both sides. Matching `\d+` alone rewrote `java-version: 11.0.2`
+        # to `17.0.2` -- a release that does not exist -- and the
+        # independent quote groups could emit `'17` from malformed input.
+        re.compile(r"(java-version:\s*)(['\"]?)(\d+)(?:\.\d+)*(\2)"),
     ]
     for file_path in project.rglob("*"):
         if not file_path.is_file() or not file_path.name.endswith((".yml", ".yaml")):
@@ -71,7 +93,10 @@ def _update_workflow_java_versions(project: Path, new_version: int) -> None:
         updated = content
         for pattern in patterns[:3]:
             def replace_list(match: re.Match[str]) -> str:
-                values = [int(value) for value in re.findall(r"\d+", match.group(2))]
+                # One number per entry. Splitting on `\d+` read
+                # `[11.0.2, 17]` as four releases, 0 and 2 among them.
+                values = [int(value) for value in
+                          re.findall(r"(\d+)(?:\.\d+)*", match.group(2))]
                 kept = [value for value in values if value >= new_version]
                 if not kept:
                     return match.group(0)

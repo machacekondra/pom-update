@@ -12,6 +12,7 @@ a capability, used here whenever the analysis can be produced.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -84,6 +85,10 @@ class PromptContext:
 
     files: list[SourceFile]
     api_changes: tuple[str, ...] | None = None
+    #: Failing files left out because the prompt budget ran out. Named
+    #: rather than dropped in silence: a model that cannot see them should
+    #: at least know its repair has to keep compiling against them.
+    omitted: tuple[str, ...] = ()
 
 
 def api_change_lines(errors: list[dict[str, Any]]) -> tuple[str, ...]:
@@ -156,6 +161,13 @@ def build_prompt(context: PromptContext, *, explain: bool = False) -> str:
             "project and must end up consistent with each other.\n\n"
             if several else "The following client code fails:\n\n")
     source_block = lead + "\n\n".join(blocks)
+    if context.omitted:
+        source_block += (
+            "\n\nThese files also fail to compile but are not shown, because "
+            "the whole failing set did not fit in one request. You cannot "
+            "edit them; they will be offered on a later attempt:\n"
+            + "\n".join(f"- {path}" for path in context.omitted)
+        )
 
     api_block = ""
     # Only when there is something to list. The header used to be emitted on
@@ -255,17 +267,24 @@ def repair_note(response: str) -> str | None:
     return None
 
 
-def retry_prompt(previous: str, rejected: list[Rejected]) -> str:
+def retry_prompt(previous: str, rejected: list[Rejected],
+                 notes: Sequence[str] = ()) -> str:
     """Ask again for the edits that could not be applied.
 
     An unmatched SEARCH section is a detectable failure rather than a silent
     corruption, so it is worth one more round trip. Before this, a reply the
     repair could not use ended the case as ERROR_MODEL_RESPONSE.
+
+    `notes` carries refusals that are not about a particular block -- a POM
+    edit outside what the repair is allowed to change, a locale request that
+    contradicts itself. The model cannot correct those from the blocks alone.
     """
+    problems = [describe(rejected)] if rejected else []
+    problems.extend(notes)
     return (
         f"{previous}\n\n"
         "--- Your previous reply ---\n\n"
-        f"{describe(rejected)}\n\n"
+        f"{chr(10).join(problems)}\n\n"
         "--- Try again ---\n\n"
         "Reply with corrected edits for the changes above, in the same format. "
         "Copy each SEARCH section character for character out of the file as "

@@ -639,3 +639,138 @@ class TestTheCallerMapReachesThePrompt:
         compilation.repair_compilation(state)
 
         assert "Thing.java: other.Thing.f() uses it" in stub["prompts"][0]
+
+
+class TestPartialPatchesSurviveTheRetry:
+    """The retry asks only about the blocks that failed.
+
+    Each round used to be applied to the pristine sources, so the edits that
+    landed in round one were dropped when round two came back with only the
+    corrected ones -- and the rebuild then compiled a tree holding half the
+    repair, which the harness scored as the model's failure.
+    """
+
+    @pytest.fixture
+    def two_files(self, case):
+        state, project, patch_folder = case
+        _write_source(project, "com/example/other", "Caller.java", SOURCE)
+        Path(state["logFilePath"]).write_text(
+            FAILING_LOG
+            + "[ERROR] /project/src/main/java/com/example/other/Caller.java:[5,15] cannot find symbol\n",
+            encoding="utf-8",
+        )
+        return state, project, patch_folder
+
+    def test_an_edit_from_the_first_round_is_kept(self, two_files, stub, monkeypatch):
+        state, project, _ = two_files
+        good = "src/main/java/com/example/Client.java\n" + SEARCH_REPLACE
+        bad = ("src/main/java/com/example/other/Caller.java\n"
+               "<<<<<<< SEARCH\n        Helper.notInTheFile();\n"
+               "=======\n        Helper.renamedMethod();\n>>>>>>> REPLACE")
+        fixed = "src/main/java/com/example/other/Caller.java\n" + SEARCH_REPLACE
+
+        stub["set_model"]("")
+        replies = iter([f"{good}\n\n{bad}", fixed])
+        monkeypatch.setattr(compilation, "request_model", lambda _p: next(replies))
+
+        delta = compilation.repair_compilation(state)
+
+        assert delta["failureCategory"] == "BUILD_SUCCESS"
+        # The retried edit lands, and so does the one from round one.
+        assert "renamedMethod" in (
+            project / "src/main/java/com/example/other/Caller.java").read_text()
+        assert "renamedMethod" in (
+            project / "src/main/java/com/example/Client.java").read_text()
+
+
+def test_an_error_path_with_no_source_file_does_not_sink_the_attempt(case, stub):
+    """Raising here turned one unplaceable path into terminal REPAIR_ERROR."""
+    state, project, _ = case
+    Path(state["logFilePath"]).write_text(
+        FAILING_LOG
+        + "[ERROR] /project/src/main/java/com/example/Ghost.java:[3,1] cannot find symbol\n",
+        encoding="utf-8",
+    )
+    stub["set_model"]("src/main/java/com/example/Client.java\n" + SEARCH_REPLACE)
+
+    delta = compilation.repair_compilation(state)
+
+    assert delta["failureCategory"] == "BUILD_SUCCESS"
+    assert "renamedMethod" in (
+        project / "src/main/java/com/example/Client.java").read_text()
+
+
+def test_a_patch_that_adds_errors_is_reverted(case, stub):
+    """The prefix/postfix snapshots were collected and never read.
+
+    A patch leaving more compiler errors than it found is not progress, and
+    keeping it meant the next attempt started from a tree the repair had
+    made worse.
+    """
+    state, project, _ = case
+    worse = FAILING_LOG + "".join(
+        f"[ERROR] /project/src/main/java/com/example/Client.java:[{line},1] broken\n"
+        for line in range(10, 20)
+    )
+    stub["set_model"](f"```java\n{PATCHED}```", log=worse)
+
+    delta = compilation.repair_compilation(state)
+
+    assert "reverted" in delta["lastError"]
+    # The tree the next step sees is the one that was merely broken.
+    assert (project / "src/main/java/com/example/Client.java").read_text() == SOURCE
+
+
+def test_a_reverted_patch_does_not_end_the_case(case, stub):
+    """NOT_REPAIRED is terminal, so returning it here would spend the whole
+    remaining budget on one bad sample. The tree is back where the attempt
+    found it, so the next attempt can simply ask again."""
+    from update_workflow.graph import TERMINAL_CATEGORIES
+
+    state, _, _ = case
+    worse = FAILING_LOG + "".join(
+        f"[ERROR] /project/src/main/java/com/example/Client.java:[{line},1] broken\n"
+        for line in range(10, 20)
+    )
+    stub["set_model"](f"```java\n{PATCHED}```", log=worse)
+
+    delta = compilation.repair_compilation(state)
+
+    assert delta["failureCategory"] == "COMPILATION_FAILURE"
+    assert delta["failureCategory"] not in TERMINAL_CATEGORIES
+    # Same repair episode: the next attempt must not cut a fresh branch.
+    assert delta["previousFailureCategory"] == delta["failureCategory"]
+
+
+def test_a_patch_that_removes_errors_is_kept(case, stub):
+    state, project, _ = case
+    better = FAILING_LOG  # same single error, not more
+    stub["set_model"](f"```java\n{PATCHED}```", log=better)
+
+    delta = compilation.repair_compilation(state)
+
+    assert delta["failureCategory"] == "COMPILATION_FAILURE"
+    assert "renamedMethod" in (
+        project / "src/main/java/com/example/Client.java").read_text()
+
+
+def test_the_prompt_budget_names_the_files_it_left_out(case, stub, monkeypatch):
+    """One call carried every failing file in full, with no ceiling at all."""
+    state, project, _ = case
+    monkeypatch.setattr(compilation, "MAX_PROMPT_FILES", 2)
+    extra = "".join(
+        f"[ERROR] /project/src/main/java/com/example/F{index}.java:[5,15] cannot find symbol\n"
+        for index in range(4)
+    )
+    for index in range(4):
+        _write_source(project, "com/example", f"F{index}.java", SOURCE)
+    Path(state["logFilePath"]).write_text(FAILING_LOG + extra, encoding="utf-8")
+    stub["set_model"]("src/main/java/com/example/Client.java\n" + SEARCH_REPLACE)
+
+    compilation.repair_compilation(state)
+
+    prompt = stub["prompts"][0]
+    assert "did not fit in one request" in prompt
+    # Still snapshotted in full: the metrics cover the whole failing set.
+    files = (Path(state["patchFolder"]) / "files" / "prefix_Files.txt").read_text()
+    assert len(files.strip().splitlines()) == 5

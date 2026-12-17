@@ -25,6 +25,7 @@ JAVA_CLASS_VERSIONS = {
     "59.0": "Java 15", "60.0": "Java 16", "61.0": "Java 17",
     "62.0": "Java 18", "63.0": "Java 19", "64.0": "Java 20",
     "65.0": "Java 21", "66.0": "Java 22", "67.0": "Java 23",
+    "68.0": "Java 24", "69.0": "Java 25", "70.0": "Java 26",
 }
 
 FAILURE_PATTERNS = [
@@ -39,10 +40,26 @@ FAILURE_PATTERNS = [
 ]
 
 ERROR_LINE_RE = re.compile(r"\[ERROR\] .*?:\[(\d+),\d+\]")
-ERROR_PATH_RE = re.compile(r"/[^:/]+(/[^\[\]:]+)")
+#: The file in `<path>:[line,col]`, anchored on the position rather than on
+#: the first slash in the line. Anchoring on the slash dropped the leading
+#: segment of any relative path Maven logged -- `src/main/java/B.java` was
+#: recorded as `/main/java/B.java`, which is the key the patch artifacts and
+#: the harness's error metrics are then written under.
+ERROR_PATH_RE = re.compile(r"(?:[A-Za-z]:)?[^\s:\[\]]+\.[A-Za-z]\w*(?=:\[\d+,\d+\])")
 JAVA_VERSION_RE = re.compile(r"class file has wrong version (\d+\.\d+), should be (\d+\.\d+)", re.I)
 DEPENDENCY_TREE_ENTRY = re.compile(r"^\[INFO\] ((?:\|  |   )*)(?:\+- |\\- )(.+)$")
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def dependency_tree_timeout() -> int:
+    """How long `dependency:tree` may take, as a share of the build ceiling.
+
+    Resolving a multi-module reactor against a cold local repository
+    routinely needs several minutes, so a flat 60s cap meant the dependency
+    checks built on it almost always timed out and were skipped.
+    """
+    ceiling = command_timeout()
+    return min(ceiling, max(60, ceiling // 6))
 
 
 def maven_settings_args(settings: str | Path | None) -> list[str]:
@@ -107,14 +124,21 @@ def maven_dependency_tree(project: Path, *, maven: str, settings: str | None,
         "org.apache.maven.plugins:maven-dependency-plugin:3.11.0:tree",
         "-Dverbose",
     ]
-    timeout = min(60, command_timeout())
+    timeout = dependency_tree_timeout()
     try:
         if run_maven is None:
             process = run([maven, *maven_settings_args(settings), *arguments],
                           cwd=project, check=False, timeout=timeout)
         else:
             process = run_maven(project, arguments, timeout=timeout)
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+    except subprocess.TimeoutExpired:
+        # Said out loud, not at DEBUG: the alignment repair and the pin
+        # check both skip silently when the tree does not arrive, and a flat
+        # 60s ceiling made that the usual outcome on any multi-module
+        # project resolving against a cold local repository.
+        LOG.info("Maven's dependency tree did not finish within %ds; continuing without it", timeout)
+        return None
+    except (OSError, RuntimeError) as error:
         LOG.debug("Could not read the Maven dependency tree: %s", error)
         return None
     if process.returncode:
@@ -221,7 +245,10 @@ def log_compilation_errors(log_path: str | Path) -> None:
 
 
 def parse_maven_errors(log_path: Path) -> dict[str, list[dict[str, Any]]]:
-    lines = log_path.read_text(encoding="latin-1", errors="replace").splitlines()
+    # utf-8, like every other reader here. Decoding Maven's output as
+    # latin-1 never raised, it just turned any non-ASCII identifier or
+    # message in the log into mojibake in the stored error text.
+    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     errors: dict[str, list[dict[str, Any]]] = {}
     current_path: str | None = None
     index = 0

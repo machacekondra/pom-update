@@ -25,9 +25,22 @@ costs_<model>.json         per-call token counts and reported cost
   it.
 - runs `-m $LLM_CLIENT_MODULE` (default `update_workflow.llm.client`) from the
   repository root, with `config.subprocess_env()` so `src/` is importable.
-- raises `RuntimeError` on a non-zero exit, with both streams in the message.
-- returns the child's entire stdout as the model response. The client prints
-  only the generated text, so logs cannot contaminate the repair response.
+- raises `RuntimeError` on a non-zero exit, with the tail of both streams in
+  the message (`process.MAX_ERROR_OUTPUT_CHARS` each — the message ends up in
+  `lastError` and in the harness's results JSON).
+- reads the reply off the last `UPDATE_WORKFLOW_LLM_RESULT=` line, which
+  carries the generated text JSON-encoded onto one line, the way the
+  [Java helper](java-helper.md) frames its own result.
+
+The framing matters. The reply used to be the child's *entire* stdout, on the
+reasoning that the client prints only the generated text — but it shares a
+process with LiteLLM and the provider SDKs, and one line from any of them
+ends up inside the model's answer. That is not cosmetic: the test repair
+reads `TEST_LOCALE=` off the **first** line of a reply and `REPAIR_NOTE=` off
+the **last**, so a single stray line silently disables either.
+
+A custom `LLM_CLIENT_MODULE` that simply prints the reply still works: with no
+framed line, the child's stdout is used as before.
 
 The child process keeps LiteLLM out of the graph process. The call is subject
 to `COMMAND_TIMEOUT` and the per-request `TIMEOUT` setting.
@@ -56,6 +69,15 @@ shows the run as unpriced.
 
 Each entry includes the prompt file path. The read-modify-write is protected by
 an exclusive `flock`, so parallel benchmark workers do not overwrite each
-other's usage records. See [configuration](configuration.md#model) for the
+other's usage records.
+
+Accounting never destroys what it is accounting for. Recording happens *after*
+the provider has answered and billed, so a cost file that cannot be written or
+parsed is logged and skipped rather than raised — letting it propagate threw
+away a reply that had already been paid for. A cost file that is not valid
+JSON, which is what a killed worker leaves behind, is moved aside as
+`costs_<model>.json.corrupt` and a fresh one started.
+
+See [configuration](configuration.md#model) for the
 environment variables and [LiteLLM's cost documentation](https://docs.litellm.ai/docs/completion/token_usage)
 for how LiteLLM calculates and returns call costs.

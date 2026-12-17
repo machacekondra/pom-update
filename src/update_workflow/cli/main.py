@@ -320,6 +320,14 @@ def _changed_files(project: Path, sandbox: Path) -> Changes:
         if relative.name in IGNORED_FILES:
             continue
         original = project / relative
+        # A symlink in the user's tree is left alone: `copytree` copied its
+        # contents into the sandbox, so a repair editing it would otherwise
+        # be applied by writing *through* the link, to a file that may not
+        # even be inside the project.
+        if any(parent.is_symlink() for parent in (original, *original.parents)
+               if parent.is_relative_to(project)):
+            LOG.warning("Skipping %s: it is a symbolic link in the project", relative)
+            continue
         if not original.exists():
             created.append(relative)
         elif original.is_file() and original.read_bytes() != candidate.read_bytes():

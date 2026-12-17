@@ -395,3 +395,27 @@ class TestStagingTheJarsForTheApiDiff:
         seen = driver(DependencyBump("com.example", "lib", "1.0", "2.0"))
 
         assert "pipelineName" not in seen["state"]
+
+
+def test_a_failed_command_does_not_carry_its_whole_log_into_the_error():
+    """The message becomes lastError and is serialised into results JSON."""
+    import pytest
+
+    from update_workflow.process import MAX_ERROR_OUTPUT_CHARS, run
+
+    with pytest.raises(RuntimeError) as failure:
+        run(["sh", "-c", "yes nonsense | head -c 200000; exit 3"])
+
+    message = str(failure.value)
+    assert "Command failed (3)" in message
+    assert "earlier characters omitted" in message
+    assert len(message) < 3 * MAX_ERROR_OUTPUT_CHARS
+
+
+def test_a_short_failure_is_reported_in_full():
+    import pytest
+
+    from update_workflow.process import run
+
+    with pytest.raises(RuntimeError, match="the reason"):
+        run(["sh", "-c", "echo the reason >&2; exit 1"])

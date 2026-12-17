@@ -26,15 +26,29 @@ class JarPair:
     new: Path
 
 
-def _local_repository(settings: str | Path | None = None) -> Path:
+#: This lookup only saves us from guessing `~/.m2/repository`, so it is not
+#: worth the package-wide command timeout: `help:evaluate` needs a project
+#: and simply fails outside one, and the fallback is already correct for
+#: almost everybody.
+LOCAL_REPOSITORY_TIMEOUT = 120
+
+
+def _local_repository(project: Path | None = None,
+                      settings: str | Path | None = None) -> Path:
     """Honour settings.xml rather than assuming ~/.m2/repository."""
-    completed = run(
-        ["mvn", *maven_settings_args(settings),
-         "-q", "help:evaluate", "-Dexpression=settings.localRepository",
-         "-DforceStdout", "-B"],
-        check=False,
-    )
-    if completed.returncode == 0:
+    try:
+        completed = run(
+            ["mvn", *maven_settings_args(settings),
+             "-q", "help:evaluate", "-Dexpression=settings.localRepository",
+             "-DforceStdout", "-B"],
+            cwd=project,
+            check=False,
+            timeout=LOCAL_REPOSITORY_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        LOG.debug("Could not read the local Maven repository path", exc_info=True)
+        return Path.home() / ".m2" / "repository"
+    if completed.returncode == 0 and completed.stdout.strip():
         candidate = Path(completed.stdout.strip().splitlines()[-1].strip())
         if candidate.is_dir():
             return candidate
@@ -59,7 +73,8 @@ def resolve_jars(bump: DependencyBump, destination: Path,
     A missing jar is not fatal: the caller falls back to a prompt without API
     diff information rather than failing the repair outright.
     """
-    repository = container.repository(project) if container and project else _local_repository(settings)
+    repository = (container.repository(project) if container and project
+                  else _local_repository(project, settings))
     resolved: dict[str, Path] = {}
     for version in (bump.previous_version, bump.new_version):
         jar = _jar_path(repository, bump, version)

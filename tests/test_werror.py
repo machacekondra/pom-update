@@ -67,3 +67,25 @@ def test_a_missing_or_unparseable_pom_is_not_fatal(tmp_path):
     _replace_werror_java_version(tmp_path)
 
     assert (tmp_path / "pom.xml").read_text(encoding="utf-8") == "<project"
+
+
+def test_a_second_repair_gets_its_own_branch(tmp_path):
+    """`new_branch` returned early on a name already taken.
+
+    The repair then carried on committing to whatever branch the previous
+    one left checked out -- for the fixed name `repair_werror`, that is the
+    compilation branch in a werror -> compilation -> werror sequence.
+    """
+    from update_workflow.git import new_branch, run_git
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "a.txt").write_text("one", encoding="utf-8")
+    run_git(project, "init")
+
+    assert new_branch(project, "repair_werror") == "repair_werror"
+    assert new_branch(project, "other") == "other"
+    assert new_branch(project, "repair_werror") == "repair_werror_2"
+
+    head = run_git(project, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    assert head == "repair_werror_2"

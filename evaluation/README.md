@@ -134,8 +134,21 @@ A failing case is logged with its traceback and counted as incomplete; the rest
 of the batch continues. The process exits `0` only when every selected case
 completed.
 
-After a case finishes, both of its Docker images are removed. Absent images are
-noted and skipped; a failed removal is a warning, not an error.
+After a case finishes, the images it committed go first, then both of its
+reproduction images. Absent images are noted and skipped; a failed removal is
+a warning, not an error, and the whole step is best effort — housekeeping
+runs after the verdict is written and must not turn a finished case into a
+failed one.
+
+Order matters here. Every rebuild in Docker mode commits a new image on top
+of the last, and `create_java_version_image` adds a tagged one. Each is a
+child layer of the image it was built from, so Docker refuses to remove a
+parent while a child exists: deleting only the reproduction images left the
+whole chain behind *and* failed on the reproduction images themselves, with
+nothing but a warning to show for it. The committed images carry an
+`io.github.update-workflow.case` label naming the directory that holds the
+checkout, which is what scopes the cleanup to one case and keeps parallel
+workers out of each other's images.
 
 ## Results
 

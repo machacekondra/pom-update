@@ -25,7 +25,7 @@ from .config import command_timeout
 from .docker import commit_project_to_image, ensure_image, reproduce
 from .jvm_locale import jvm_locale_options
 from .maven import maven_settings_args
-from .process import run
+from .process import output_tail, run
 
 LOG = logging.getLogger(__name__)
 MAVEN_BUILD_ARGS = ["test", "-Dcheckstyle.skip=true", "-Dpmd.skip=true", "-B"]
@@ -168,7 +168,7 @@ class ContainerBuilder:
                 LOG.debug("Could not clean up build container %s", name, exc_info=True)
             raise
         if completed.returncode in {125, 126, 127}:
-            detail = (completed.stderr or completed.stdout).strip()
+            detail = output_tail((completed.stderr or completed.stdout).strip()).strip()
             raise RuntimeError(f"{self.engine} could not run Maven from {self.image}: {detail}")
         return completed
 

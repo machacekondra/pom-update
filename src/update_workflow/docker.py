@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 from pathlib import Path
 
 from .jvm_locale import jvm_locale_options
 from .process import run
+
+LOG = logging.getLogger(__name__)
 
 
 def java_base_image(java_version: str) -> str:
@@ -34,8 +37,61 @@ def java_base_image(java_version: str) -> str:
     return image
 
 
+#: Marks every image this workflow commits, so a run can find its own
+#: leftovers. Each rebuild in Docker mode commits a new image on top of the
+#: last; nothing used to remove any of them, and because each is a child
+#: layer of the one before, even the reproduction image the batch runner
+#: *does* try to delete failed with "image has dependent child images". A
+#: long benchmark leaked the whole chain.
+CASE_LABEL = "io.github.update-workflow.case"
+
+
+def case_label(case: str) -> str:
+    """The `--change` instruction tagging an image with its case.
+
+    Quoted: `--change` takes a Dockerfile line, so an unquoted value with a
+    space in it would parse as a second label rather than part of the first.
+    """
+    return f'LABEL "{CASE_LABEL}"="{case}"'
+
+
+def case_id(project: Path) -> str:
+    """The case an image belongs to: the directory holding the checkout.
+
+    BUMP keeps one directory per breaking commit, so this separates
+    concurrent workers from each other's images.
+    """
+    return project.resolve().parent.name
+
+
 def docker_command(command: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
     return run(["docker", *command], check=check)
+
+
+def remove_case_images(case: str) -> None:
+    """Delete the images this workflow committed for one case.
+
+    Newest first, which is the order `docker images` already reports and
+    the only order that works: a committed image is a child of the one it
+    was built from, and Docker refuses to remove a parent before its child.
+    """
+    if not case:
+        return
+    listed = docker_command(
+        ["images", "--filter", f"label={CASE_LABEL}={case}", "--quiet", "--no-trunc"],
+        check=False,
+    )
+    if listed.returncode != 0:
+        return
+    images = list(dict.fromkeys(listed.stdout.split()))
+    if not images:
+        return
+    removed = docker_command(["image", "rm", "--force", *images], check=False)
+    if removed.returncode != 0:
+        LOG.warning("Could not remove %d intermediate image(s) for case %s: %s",
+                    len(images), case, removed.stderr.strip())
+    else:
+        LOG.info("Removed %d intermediate image(s) for case %s", len(images), case)
 
 
 def ensure_image(image: str) -> None:
@@ -55,7 +111,11 @@ def commit_project_to_image(image: str, project: Path) -> str:
         # unpatched checkout in place and silently rebuild that instead.
         project_name = project.resolve().name
         docker_command(["cp", f"{project.resolve()}/.", f"{container}:/{project_name}/"])
-        return docker_command(["commit", container]).stdout.strip()
+        # Labelled so remove_case_images can find it again: this image is
+        # scratch, replaced by the next rebuild and useless after the case.
+        return docker_command([
+            "commit", "--change", case_label(case_id(project)), container,
+        ]).stdout.strip()
     finally:
         docker_command(["rm", "-f", container], check=False)
 
@@ -65,10 +125,10 @@ def create_java_version_image(project: Path, java_version: str) -> str:
     # Scope the tag to the enclosing directory, not just the project. A batch
     # of cases can hold many checkouts of one upstream project, and a
     # project-only tag let concurrent workers overwrite each other's images.
-    case_id = project.resolve().parent.name
+    case = case_id(project)
     base_image = java_base_image(java_version)
     tag_suffix = "java-17" if java_version == "Java 17" else "base"
-    image_tag = f"{case_id}-{project_name}".lower() + f":{tag_suffix}"
+    image_tag = f"{case}-{project_name}".lower() + f":{tag_suffix}"
     ensure_image(base_image)
     container = docker_command([
         "create", "--workdir", f"/{project_name}", base_image,
@@ -82,7 +142,10 @@ def create_java_version_image(project: Path, java_version: str) -> str:
         m2_folder = project.parent / "m2" / ".m2"
         if m2_folder.exists():
             docker_command(["cp", f"{m2_folder.resolve()}/.", f"{container}:/root/"])
-        docker_command(["commit", "--change", f"WORKDIR /{project_name}", container, image_tag])
+        docker_command([
+            "commit", "--change", f"WORKDIR /{project_name}",
+            "--change", case_label(case), container, image_tag,
+        ])
         return image_tag
     finally:
         docker_command(["rm", "-f", container], check=False)

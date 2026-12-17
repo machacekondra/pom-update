@@ -30,6 +30,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 from update_workflow.config import subprocess_env
+from update_workflow.docker import case_id as docker_case_id, remove_case_images
 
 
 #: Repository root. The evaluation harness lives beside the package it
@@ -475,6 +476,20 @@ def select_cases(updates: list[dict[str, Any]], *, completed: set[str],
     return selected
 
 
+def _remove_case_images(request: dict[str, Any]) -> None:
+    """Delete the images this case committed, from the path that labelled them.
+
+    Best effort on purpose: this runs after the verdict has been written, so
+    a housekeeping problem must not turn a finished case into a failed one.
+    """
+    try:
+        project = (request.get("pipeline") or {}).get("clientFolder")
+        if project:
+            remove_case_images(docker_case_id(Path(project)))
+    except OSError as error:
+        LOG.warning("Could not remove the case's intermediate images: %s", error)
+
+
 def _inconclusive_attempts(result: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         attempt for attempt in result.get("attempts", [])
@@ -509,8 +524,12 @@ def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: P
             with RESULT_LOCK:
                 incomplete[commit] = result
                 _save_results(incomplete_path, incomplete)
-            # The images stay: `projects/<commit>/` is already populated, so a
-            # retry skips preparation but still needs the image to rebuild in.
+            # The *reproduction* images stay: `projects/<commit>/` is already
+            # populated, so a retry skips preparation but still needs the
+            # image to rebuild in. The images this attempt committed are not
+            # part of that -- a retry starts from the reproduction image
+            # again -- so leaving them behind only leaks them for good.
+            _remove_case_images(request)
             return False
 
         with RESULT_LOCK:
@@ -520,6 +539,10 @@ def _process_case(update: dict[str, Any], *, projects_path: Path, output_path: P
             if incomplete.pop(commit, None) is not None:
                 _save_results(incomplete_path, incomplete)
             _save_results(results_path, results)
+        # The case's own committed images first. Each rebuild commits one on
+        # top of the last, so the reproduction image below has dependent
+        # children until these are gone -- and deleting it merely warned.
+        _remove_case_images(request)
         _delete_image(_image_from_command(update.get("breakingUpdateReproductionCommand")))
         _delete_image(_image_from_command(update.get("preCommitReproductionCommand")))
         attempts = result.get("attempts", [])

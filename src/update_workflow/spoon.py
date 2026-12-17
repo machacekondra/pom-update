@@ -14,7 +14,7 @@ from typing import Any
 
 from .config import working_directory
 from .maven import parse_maven_errors
-from .process import run
+from .process import output_tail, run
 
 LOG = logging.getLogger(__name__)
 
@@ -47,7 +47,8 @@ def extract_spoon_japicmp(state: dict[str, Any]) -> dict[str, Any]:
     if process.returncode != 0:
         raise RuntimeError(
             f"Spoon/japicmp helper failed ({process.returncode}):\n"
-            f"{process.stdout}\n{process.stderr}"
+            f"{output_tail(process.stdout, 'stdout')}"
+            f"{output_tail(process.stderr, 'stderr')}".rstrip()
         )
     if LOG.isEnabledFor(logging.DEBUG):
         for stream, output in (("stderr", process.stderr), ("stdout", process.stdout)):
@@ -58,4 +59,8 @@ def extract_spoon_japicmp(state: dict[str, Any]) -> dict[str, Any]:
     for line in reversed(process.stdout.splitlines()):
         if line.startswith(prefix):
             return json.loads(line[len(prefix):])
-    raise RuntimeError(f"Spoon/japicmp helper returned no result:\n{process.stdout}\n{process.stderr}")
+    raise RuntimeError(
+        "Spoon/japicmp helper returned no result:\n"
+        f"{output_tail(process.stdout, 'stdout')}"
+        f"{output_tail(process.stderr, 'stderr')}".rstrip()
+    )

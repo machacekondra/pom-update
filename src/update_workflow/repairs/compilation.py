@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Any
 
 from ..builders import builder_for
-from ..git import commit_changes, new_branch
+from ..git import commit_changes, new_branch, revert_to_parent
 from ..llm.invoke import request_model
 from ..maven import classify_log, parse_maven_errors, source_file
 from ..patches import artifact_stem, store_errors
@@ -28,6 +28,13 @@ from ._common import prepare, reject_model_response
 
 LOG = logging.getLogger("update_workflow.repairs.compilation")
 MAX_LOGGED_API_FINDINGS = 10
+MAX_LOGGED_MISSING_SOURCES = 10
+
+#: What one repair prompt may carry. The failing set goes to the model in a
+#: single call, so without a ceiling a wide breakage becomes one request too
+#: large to serve and too expensive to have sent.
+MAX_PROMPT_FILES = 12
+MAX_PROMPT_SOURCE_CHARS = 240_000
 
 
 def _api_analysis(state: dict[str, Any], stage: str) -> dict[str, Any] | None:
@@ -76,6 +83,10 @@ def _ask(prompt: str, patch_folder: Path, stem: str) -> str:
 #: a widely used class is exactly the case where the list is long and the
 #: first few lines already make the point.
 MAX_USED_BY_LINES = 25
+
+
+def _error_count(errors: dict[str, list[dict[str, Any]]]) -> int:
+    return sum(len(entries) for entries in errors.values())
 
 
 @dataclass(frozen=True)
@@ -138,13 +149,19 @@ def _failing_files(project: Path, error_map: dict[str, list[dict[str, Any]]],
     """
     references = references or {}
     failing: dict[str, _Failing] = {}
+    missing: list[str] = []
     for error_path, errors in error_map.items():
         if not errors:
             continue
         source_path = source_file(project, error_path)
         if not source_path.is_file():
-            raise FileNotFoundError(
-                f"Could not find source file for Maven error {error_path}: {source_path}")
+            # One path we cannot place must not discard the files we can.
+            # Raising here turned a single unresolvable entry -- a generated
+            # source, a path logged from a container layout we do not
+            # recognise -- into REPAIR_ERROR, which is terminal, and threw
+            # away the rest of the failing set along with the attempt budget.
+            missing.append(error_path)
+            continue
         try:
             relative = source_path.resolve().relative_to(project.resolve()).as_posix()
         except ValueError:
@@ -156,7 +173,34 @@ def _failing_files(project: Path, error_map: dict[str, list[dict[str, Any]]],
             used_by=_used_by(references.get(error_path) or [], project),
             absolute=str(source_path),
         )
+    if missing:
+        LOG.warning("No source file in the project for %d Maven error path(s): %s",
+                    len(missing), ", ".join(missing[:MAX_LOGGED_MISSING_SOURCES]))
     return failing
+
+
+def _within_budget(failing: dict[str, _Failing]) -> tuple[dict[str, _Failing], tuple[str, ...]]:
+    """Split the failing set into what one prompt can carry and what it cannot.
+
+    A breaking update can put dozens of files in the error log, and every
+    one of them went into a single call in full -- a request large enough to
+    exceed the context window, and billed for whether or not it came back.
+    """
+    kept: dict[str, _Failing] = {}
+    omitted: list[str] = []
+    remaining = MAX_PROMPT_SOURCE_CHARS
+    for key, item in failing.items():
+        # Always keep the first file: one class over the whole budget is
+        # still the only thing worth asking about.
+        if not kept or (len(kept) < MAX_PROMPT_FILES and len(item.source) <= remaining):
+            kept[key] = item
+            remaining -= len(item.source)
+        else:
+            omitted.append(item.path)
+    if omitted:
+        LOG.info("Offering %d of %d failing file(s) in this prompt; %d did not fit",
+                 len(kept), len(failing), len(omitted))
+    return kept, tuple(omitted)
 
 
 def _resolver(offered: dict[str, _Failing]):
@@ -199,6 +243,17 @@ def _edited_sources(offered: dict[str, _Failing], prompt: str,
     sources = {key: item.source for key, item in offered.items()}
     resolve = _resolver(offered)
     prompt_so_far, stem = prompt, "repair"
+    # Edits that landed in an earlier round, carried across the retry. The
+    # retry only shows the model the blocks that failed and asks for those
+    # again, so a round's successes used to be dropped on the floor: the
+    # interface got fixed in round one, the implementor in round two, and
+    # the rebuild compiled a tree holding only the implementor's half.
+    applied: dict[str, str] = {}
+
+    def outcome(reason: str, note: str | None = None) -> tuple[dict[str, str], str | None]:
+        net = {key: text for key, text in applied.items() if text != offered[key].source}
+        return (net, note) if net else ({}, reason)
+
     for attempt in range(MAX_EDIT_RETRIES + 1):
         response = _ask(prompt_so_far, patch_folder, stem)
         edits = parse_edits(response)
@@ -206,33 +261,40 @@ def _edited_sources(offered: dict[str, _Failing], prompt: str,
         if not edits:
             if len(offered) != 1:
                 LOG.warning("No edits in the reply for %d files", len(offered))
-                return {}, "The reply contained no search/replace edits for the offered files."
+                return outcome("The reply contained no search/replace edits for the offered files.")
             only = next(iter(offered))
             whole = extract_class(response)
             if whole is None:
                 LOG.warning("No edits and no class in the reply for %s", only)
-                return {}, f"The reply contained no search/replace edits or complete Java class for {only}."
+                return outcome(f"The reply contained no search/replace edits or complete Java class for {only}.")
             if looks_elided(whole):
                 # Writing this would truncate the file and the build would
                 # fail -- recorded as a repair the model could not make,
                 # when in fact we corrupted the source ourselves.
                 LOG.warning("Discarding an elided whole-file reply for %s", only)
-                return {}, f"The replacement for {only} omitted part of the Java source."
+                return outcome(f"The replacement for {only} omitted part of the Java source.")
+            # A whole class is the model's complete intent for the only file
+            # in play, so it supersedes anything applied to it earlier.
+            # Returned directly rather than through outcome(): a reply
+            # identical to the source is "nothing repaired", which the diff
+            # downstream reports, not a reply we are rejecting.
             return {only: whole}, repair_note(response)
 
         changed, rejected = apply_to_files(sources, edits, resolve)
+        sources.update(changed)
+        applied.update(changed)
         if not rejected:
-            return (changed, repair_note(response)) if changed else ({}, "The edits produced no source changes.")
+            return outcome("The edits produced no source changes.", repair_note(response))
         if attempt == MAX_EDIT_RETRIES:
             # Some edits applied. Keep them: a partially applied patch set
             # still has to compile, and the rebuild is what decides that.
             LOG.warning("%d of %d edits would not apply; keeping the rest",
                         len(rejected), len(edits))
-            return (changed, None) if changed else ({}, rejection_reasons(rejected))
+            return outcome(rejection_reasons(rejected))
         LOG.info("Retrying: %d of %d edit(s) did not match", len(rejected), len(edits))
         prompt_so_far = retry_prompt(prompt_so_far, rejected)
         stem = f"repair_retry{attempt + 1}"
-    return {}, "No applicable source edits were returned."
+    return outcome("No applicable source edits were returned.")
 
 
 def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
@@ -248,13 +310,21 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     patch_folder = Path(state["patchFolder"])
     category = state["failureCategory"]
     previous_category = state.get("previousFailureCategory")
-    prior_attempt = max(0, int(state.get("attemptNumber", 1)) - 1)
+    attempt_number = max(1, int(state.get("attemptNumber", 1)))
+    prior_attempt = attempt_number - 1
 
     if state.get("buildMode") in {"local", "container"} and "class file for " in log_path.read_text(
         encoding="utf-8", errors="replace",
     ):
         aligned = repair_local_alignment(state)
         if aligned is not None:
+            # Snapshot the attempt the same way the model-driven path does.
+            # An attempt resolved by dependency alignment used to return
+            # before either snapshot was written, so it contributed no error
+            # metrics at all and the harness scored it off an empty folder.
+            store_errors(patch_folder, "prefix", parse_maven_errors(log_path))
+            store_errors(patch_folder, "postfix",
+                         parse_maven_errors(Path(aligned["logFilePath"])))
             return aligned
 
     if previous_category != category:
@@ -279,6 +349,7 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         LOG.info("Could not find the failing source files in the project")
         return {"failureCategory": "NOT_REPAIRED", "previousFailureCategory": previous_category}
 
+    offered, omitted = _within_budget(offered)
     all_errors = [error for item in offered.values() for error in item.errors]
     LOG.info("Preparing repair prompt for %d source file(s) and %d compiler error(s)",
              len(offered), len(all_errors))
@@ -288,6 +359,7 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         # Present only when the analysis ran and found something, so the
         # prompt cannot advertise an empty list.
         api_changes=api_change_lines(all_errors) if api_result else None,
+        omitted=omitted,
     ), explain=explain)
     edited, note = _edited_sources(offered, prompt, patch_folder)
     if not edited:
@@ -328,7 +400,7 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     for updated_path, source_path in patched:
         shutil.copyfile(updated_path, source_path)
 
-    commit_changes(project, f"Direct compilation failure repair attempt {prior_attempt}")
+    commit_changes(project, f"Direct compilation failure repair attempt {attempt_number}")
     new_log_path = patch_folder / "output.log"
     built = builder_for(state).build(project, new_log_path)
 
@@ -338,8 +410,32 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     post_api = _api_analysis(post_state, "after rebuild")
     post_errors = post_api.get("files", {}) if post_api else parse_maven_errors(new_log_path)
     store_errors(patch_folder, "postfix", post_errors)
+    new_category = classify_log(new_log_path)
+
+    if new_category == category and _error_count(post_errors) > _error_count(error_map):
+        # The snapshots were collected and never read. A patch that leaves
+        # more compiler errors than it found is not a step towards a build:
+        # keeping it meant the next attempt started from a tree the repair
+        # had made worse, and the budget went on digging.
+        LOG.warning("Reverting the patch: %d compiler error(s) before, %d after",
+                    _error_count(error_map), _error_count(post_errors))
+        revert_to_parent(project)
+        # The original category, not NOT_REPAIRED: that is terminal, so
+        # ending here would spend the entire remaining budget on one bad
+        # sample. The tree is back where this attempt found it and the log
+        # still describes it, so the next attempt re-asks from the same
+        # starting point -- the same reasoning as a rejected model reply.
+        return {
+            "failureCategory": category,
+            "previousFailureCategory": category,
+            "lastError": (
+                f"The model's edits raised the compiler error count from "
+                f"{_error_count(error_map)} to {_error_count(post_errors)}; the patch was reverted."
+            ),
+        }
+
     delta: dict[str, Any] = {
-        "failureCategory": classify_log(new_log_path),
+        "failureCategory": new_category,
         "previousFailureCategory": category,
         "logFilePath": str(new_log_path),
     }

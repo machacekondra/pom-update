@@ -61,13 +61,13 @@ def store_errors(patch_folder: Path, stage: str,
     error_dir = patch_folder / "errors" / stage
     error_dir.mkdir(parents=True, exist_ok=True)
     for file_path, file_errors in errors.items():
-        destination = error_dir / f"{artifact_stem(file_path)}.txt"
-        existing: set[str] = set()
+        entries: dict[str, None] = {}
         for error in file_errors:
             message = re.sub(r"\[ERROR\] .*?:\[\d+,\d+\] ", "", error.get("errorMessage", ""))
             message += str(error.get("additionalInfo") or "").replace("\n", " ")
-            entry = f"{error.get('clientLinePosition', '')}:{message}\n"
-            if entry not in existing:
-                with destination.open("a", encoding="utf-8") as output:
-                    output.write(entry)
-                existing.add(entry)
+            entries.setdefault(f"{error.get('clientLinePosition', '')}:{message}\n", None)
+        # One truncating write. Appending per error line reopened the file
+        # once per error and, on a second snapshot of the same stage, left
+        # the previous run's entries in place for the metrics to count twice.
+        (error_dir / f"{artifact_stem(file_path)}.txt").write_text(
+            "".join(entries), encoding="utf-8")

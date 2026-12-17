@@ -75,3 +75,40 @@ def test_initialize_patch_folder_increments(tmp_path):
 
     assert first.endswith("patch1")
     assert second.endswith("patch2")
+
+
+def test_a_relative_error_path_keeps_its_first_segment(tmp_path):
+    """The path regex used to start at the first slash in the line.
+
+    `src/main/java/b/B.java` was recorded as `/main/java/b/B.java`, and that
+    truncated key is what the patch artifacts and the harness's error
+    metrics are written under.
+    """
+    log = tmp_path / "maven.log"
+    log.write_text(
+        "[ERROR] src/main/java/com/example/B.java:[9,1] cannot find symbol\n",
+        encoding="utf-8",
+    )
+
+    assert list(parse_maven_errors(log)) == ["src/main/java/com/example/B.java"]
+
+
+def test_an_absolute_error_path_is_unchanged(tmp_path):
+    log = tmp_path / "maven.log"
+    log.write_text(
+        "[ERROR] /project/src/main/java/com/example/B.java:[9,1] cannot find symbol\n",
+        encoding="utf-8",
+    )
+
+    assert list(parse_maven_errors(log)) == ["/project/src/main/java/com/example/B.java"]
+
+
+def test_stored_errors_replace_an_earlier_snapshot_of_the_same_stage(tmp_path):
+    """Entries were appended, so a second snapshot doubled the counts."""
+    errors = {"/a/B.java": [{"clientLinePosition": "1", "errorMessage": "boom",
+                             "additionalInfo": ""}]}
+    store_errors(tmp_path, "prefix", errors)
+    store_errors(tmp_path, "prefix", errors)
+
+    stored = (tmp_path / "errors" / "prefix" / "a_B.java.txt").read_text(encoding="utf-8")
+    assert stored == "1:boom\n"

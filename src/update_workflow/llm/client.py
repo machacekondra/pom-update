@@ -5,11 +5,16 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import logging
 import math
 import os
+import re
 from typing import Any
 
+from . import RESULT_PREFIX
 from ..config import load_config
+
+LOG = logging.getLogger(__name__)
 
 
 # Token counts and costs saved for each LiteLLM request.
@@ -96,12 +101,21 @@ def usage_from_litellm_response(response: Any) -> dict[str, Any] | None:
 
 
 def _record(usage: dict[str, Any] | None, file_path: str) -> None:
-    """Persist one call's token usage and reported cost."""
+    """Persist one call's token usage and reported cost.
+
+    Never lets an accounting problem destroy the thing being accounted for.
+    This runs *after* the provider has answered and billed, so letting an
+    unwritable or corrupt cost file raise here threw away a reply that had
+    already been paid for.
+    """
     if not usage:
         return
     entry = dict(usage)
     entry["file_path"] = file_path
-    update_costs(LLMResolver(), os.getenv("LLM"), entry)
+    try:
+        update_costs(LLMResolver(), os.getenv("LLM"), entry)
+    except (OSError, ValueError, TypeError) as error:
+        LOG.warning("Could not record LLM usage: %s", error)
 
 
 def _completion_args(model_name: str) -> dict[str, Any]:
@@ -118,12 +132,15 @@ def _completion_args(model_name: str) -> dict[str, Any]:
 
     # OpenAI reasoning models require the newer output limit field and reject
     # temperature. LiteLLM still handles the provider request and credentials.
-    advanced_openai = provider == "openai" and model_id.startswith(
-        ("o", "gpt-5", "gpt-6")
+    # Azure serves the same models, so it needs the same treatment; and the
+    # o-series is `o1`/`o3`/`o4`, not every model whose name starts with "o".
+    reasoning_series = bool(re.fullmatch(r"o\d+(?:-.*)?", model_id))
+    advanced_openai = provider in {"openai", "azure"} and (
+        reasoning_series or model_id.startswith(("gpt-5", "gpt-6"))
     )
     if advanced_openai:
         args["max_completion_tokens"] = max_tokens
-        if model_id.startswith("o"):
+        if reasoning_series:
             args["reasoning_effort"] = "high"
     else:
         args["max_tokens"] = max_tokens
@@ -176,6 +193,15 @@ def _empty_costs() -> dict[str, Any]:
     return _empty_usage() | {"cost_known": False, "results": []}
 
 
+def _keep_damaged(path: str, content: str) -> None:
+    """Park unreadable cost data beside the file instead of dropping it."""
+    try:
+        with open(f"{path}.corrupt", "w", encoding="utf-8") as damaged:
+            damaged.write(content)
+    except OSError:
+        LOG.debug("Could not preserve the damaged cost file", exc_info=True)
+
+
 def update_costs(resolver: "LLMResolver", model_name: str | None,
                  new_cost_data: dict[str, Any]) -> None:
     """Merge one call's usage under a lock shared by parallel benchmark workers.
@@ -190,7 +216,17 @@ def update_costs(resolver: "LLMResolver", model_name: str | None,
         try:
             cost_file.seek(0)
             content = cost_file.read().strip()
-            cost_data = json.loads(content) if content else {}
+            try:
+                cost_data = json.loads(content) if content else {}
+            except json.JSONDecodeError:
+                # A half-written file from a killed worker must not stop the
+                # run. Keep the damaged text beside it and start again.
+                LOG.warning("Cost file %s is not valid JSON; starting a new one",
+                            resolver.file_path)
+                _keep_damaged(resolver.file_path, content)
+                cost_data = {}
+            if not isinstance(cost_data, dict):
+                cost_data = {}
 
             model_costs = cost_data.setdefault(model_name, _empty_costs())
             # Files written before the explicit flag can still be extended.
@@ -232,4 +268,6 @@ if __name__ == "__main__":
     file_prompt_path = os.path.relpath(args.prompt, start=os.getcwd())
     with open(args.prompt, "r", encoding="utf-8") as prompt_file:
         prompt_text = prompt_file.read()
-    print(get_llm_response(prompt_text, file_prompt_path))
+    # Framed, not printed bare: see RESULT_PREFIX for why the caller cannot
+    # just read our stdout.
+    print(RESULT_PREFIX + json.dumps(get_llm_response(prompt_text, file_prompt_path)))
