@@ -19,7 +19,7 @@ from ..process import run
 from ..edits import apply_to_files, looks_elided, parse_edits
 from ..prompts import (
     PromptContext, SourceFile, api_change_lines, build_prompt, extract_class,
-    retry_prompt,
+    repair_note, retry_prompt,
 )
 from ..spoon import extract_spoon_japicmp
 from ._alignment import repair_local_alignment
@@ -188,9 +188,8 @@ def _resolver(offered: dict[str, _Failing]):
 
 
 def _edited_sources(offered: dict[str, _Failing], prompt: str,
-                    patch_folder: Path) -> dict[str, str] | None:
-    """Every file the model changed, keyed as `offered` is. None if it gave
-    us nothing usable.
+                    patch_folder: Path) -> tuple[dict[str, str], str | None] | None:
+    """Files the model changed and its explanation of the edits.
 
     Search/replace first. A model that answers with a whole class anyway is
     still accepted when exactly one file was in play -- unless it elided the
@@ -219,17 +218,17 @@ def _edited_sources(offered: dict[str, _Failing], prompt: str,
                 # when in fact we corrupted the source ourselves.
                 LOG.warning("Discarding an elided whole-file reply for %s", only)
                 return None
-            return {only: whole}
+            return {only: whole}, repair_note(response)
 
         changed, rejected = apply_to_files(sources, edits, resolve)
         if not rejected:
-            return changed or None
+            return (changed, repair_note(response)) if changed else None
         if attempt == MAX_EDIT_RETRIES:
             # Some edits applied. Keep them: a partially applied patch set
             # still has to compile, and the rebuild is what decides that.
             LOG.warning("%d of %d edits would not apply; keeping the rest",
                         len(rejected), len(edits))
-            return changed or None
+            return (changed, None) if changed else None
         LOG.info("Retrying: %d of %d edit(s) did not match", len(rejected), len(edits))
         prompt_so_far = retry_prompt(prompt_so_far, rejected)
         stem = f"repair_retry{attempt + 1}"
@@ -283,15 +282,17 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     all_errors = [error for item in offered.values() for error in item.errors]
     LOG.info("Preparing repair prompt for %d source file(s) and %d compiler error(s)",
              len(offered), len(all_errors))
+    explain = bool(state.get("captureAttemptDetails"))
     prompt = build_prompt(PromptContext(
         files=list(offered.values()),
         # Present only when the analysis ran and found something, so the
         # prompt cannot advertise an empty list.
         api_changes=api_change_lines(all_errors) if api_result else None,
-    ))
-    edited = _edited_sources(offered, prompt, patch_folder)
-    if edited is None:
+    ), explain=explain)
+    response = _edited_sources(offered, prompt, patch_folder)
+    if response is None:
         return {"failureCategory": "ERROR_MODEL_RESPONSE", "previousFailureCategory": previous_category}
+    edited, note = response
 
     # Collected, not applied, until the whole reply has been processed. A
     # half-written patch set that is never built or committed is worse than
@@ -342,6 +343,11 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         "previousFailureCategory": category,
         "logFilePath": str(new_log_path),
     }
+    if explain:
+        delta["repairNotes"] = [
+            f"Model explanation: {note}" if note and len(patched) == len(edited)
+            else "Applied source edits to address the compiler errors against the updated dependency."
+        ]
     if built.docker_image:
         delta["dockerImage"] = built.docker_image
     return delta

@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import logging
 import operator
+from pathlib import Path
 from typing import Annotated, Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from .maven import classify_log, log_compilation_errors
+from .maven import classify_log, log_compilation_errors, maven_error_lines
 from .patches import initialize_patch_folder
 from .repairs import repair_compilation, repair_java_version, repair_test_failure, repair_werror
 
@@ -60,11 +61,17 @@ REPAIR_NODES: dict[str, str] = {
 }
 
 
+class AttemptInput(TypedDict):
+    failureCategory: str
+    mavenErrors: list[str]
+
+
 class RepairState(TypedDict, total=False):
     # Static case configuration.
     pipeline: dict[str, Any]
     breakingUpdate: dict[str, Any]
     maxAttempts: int
+    captureAttemptDetails: bool
     # How to rebuild. Keys absent from this schema are dropped by LangGraph,
     # so the build mode has to be declared here or every rebuild falls back
     # to Docker -- including the ones the local CLI starts.
@@ -81,6 +88,8 @@ class RepairState(TypedDict, total=False):
     failureCategory: str
     previousFailureCategory: str | None
     attemptNumber: int
+    attemptInput: AttemptInput
+    repairNotes: list[str]
     attempts: Annotated[list[dict[str, Any]], operator.add]
     lastError: str
 
@@ -105,6 +114,15 @@ def initialize(state: RepairState) -> dict[str, Any]:
     return {"patchFolder": patch_folder}
 
 
+def _attempt_input(state: RepairState) -> AttemptInput:
+    try:
+        errors = maven_error_lines(Path(state["logFilePath"]))
+    except OSError as error:
+        LOG.debug("Could not read Maven input diagnostics: %s", error)
+        errors = []
+    return {"failureCategory": state["failureCategory"], "mavenErrors": errors}
+
+
 def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
     """Turn a crash into a terminal category instead of losing the case.
 
@@ -117,6 +135,10 @@ def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
         LOG.info("Starting repair attempt %d/%d (%s)",
                  state.get("attemptNumber", 1), state.get("maxAttempts", 1),
                  state.get("failureCategory", name))
+        # A rebuild can reuse the same log path, so capture the input first.
+        details: dict[str, Any] = {}
+        if state.get("captureAttemptDetails"):
+            details = {"attemptInput": _attempt_input(state), "repairNotes": []}
         attempt_state = state
         try:
             if state.get("attemptNumber", 1) > 1:
@@ -133,7 +155,7 @@ def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
                 "failureCategory": "REPAIR_ERROR",
                 "lastError": f"{name}: {type(error).__name__}: {error}",
             }
-        return {"patchFolder": attempt_state["patchFolder"], **delta}
+        return {"patchFolder": attempt_state["patchFolder"], **details, **delta}
 
     node.__name__ = name
     return node
@@ -149,6 +171,10 @@ def record_attempt(state: RepairState) -> dict[str, Any]:
     }
     if state.get("lastError"):
         attempt["error"] = state["lastError"]
+    if input_details := state.get("attemptInput"):
+        attempt["input"] = input_details
+    if notes := state.get("repairNotes"):
+        attempt["notes"] = notes
     if locale := state.get("mavenTestLocale"):
         attempt["mavenTestLocale"] = locale
     LOG.info("Repair attempt %d result: %s", attempt["index"], category)
@@ -160,16 +186,15 @@ def record_attempt(state: RepairState) -> dict[str, Any]:
 def record_initial_failure(state: RepairState) -> dict[str, Any]:
     """Record the one attempt for a case nothing can repair."""
     LOG.info("No repair step for %s", state["failureCategory"])
-    return {
-        "attempts": [
-            {
-                "index": 1,
-                "failureCategory": state["failureCategory"],
-                "outputFolder": state["patchFolder"],
-                "successful": False,
-            }
-        ]
+    attempt: dict[str, Any] = {
+        "index": 1,
+        "failureCategory": state["failureCategory"],
+        "outputFolder": state["patchFolder"],
+        "successful": False,
     }
+    if state.get("captureAttemptDetails"):
+        attempt["input"] = _attempt_input(state)
+    return {"attempts": [attempt]}
 
 
 def repair_node_for(category: str) -> str | None:

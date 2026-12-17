@@ -9,19 +9,24 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import shlex
 import shutil
 import sys
 import tempfile
+from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from ..builders import MAVEN_BUILD_ARGS
 from ..config import load_config
 from ..graph import build_graph
 from ..jvm_locale import jvm_locale_options
-from ..maven import classify_log
+from ..maven import classify_log, maven_error_lines, maven_settings_args
 from ..process import run
-from .detect import DependencyBump, detect_bump
+from .detect import DependencyBump, Pom, detect_bump, parse_pom
 from .jars import resolve_jars
 
 LOG = logging.getLogger("update_workflow.cli")
@@ -52,7 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     fix.add_argument("--yes", action="store_true",
                      help="apply the patch without asking")
     fix.add_argument("--dry-run", action="store_true",
-                     help="show the patch and exit without applying")
+                     help="show each attempt's errors and prompts, and the final patch without applying")
     fix.add_argument("-v", "--verbose", action="store_true",
                      help="show tracebacks and tool output")
     return parser
@@ -99,8 +104,13 @@ def _settings_file(value: str | None) -> Path | None:
     return path.resolve()
 
 
-def _diff(before: Path, after: Path) -> str:
-    return run(["diff", "-u", str(before), str(after)], check=False).stdout
+def _diff(before: Path, after: Path, relative: Path, *, created: bool = False) -> str:
+    name = relative.as_posix()
+    original_label = os.devnull if created else f"a/{name}"
+    return run(
+        ["diff", "-u", "-L", original_label, "-L", f"b/{name}", str(before), str(after)],
+        check=False,
+    ).stdout
 
 
 def _confirm(prompt: str) -> bool:
@@ -205,6 +215,7 @@ def _run_fix(args: argparse.Namespace) -> int:
             "dockerImage": "",
             "logFilePath": str(log_path),
             "maxAttempts": args.max_attempts,
+            "captureAttemptDetails": args.dry_run,
             "attemptNumber": 1,
             "attempts": [],
         }
@@ -265,11 +276,173 @@ def _changed_files(project: Path, sandbox: Path) -> Changes:
     return Changes(modified=modified, created=created)
 
 
+def _print_patch(project: Path, sandbox: Path, changes: Changes) -> None:
+    for relative in changes.modified:
+        print(_diff(project / relative, sandbox / relative, relative))
+    for relative in changes.created:
+        print(f"new file: {relative}")
+        print(_diff(Path(os.devnull), sandbox / relative, relative, created=True))
+
+
+def _declared_versions(pom: Pom) -> dict[str, set[str | None]]:
+    versions: dict[str, set[str | None]] = defaultdict(set)
+    for kind, dependencies in (
+        ("dependency", pom.dependencies),
+        ("dependencyManagement entry for", pom.managed),
+    ):
+        for dependency in dependencies:
+            coordinate = f"{dependency.group_id}:{dependency.artifact_id}"
+            qualifiers = ", ".join(filter(None, (dependency.type, dependency.scope)))
+            label = f"{kind} {coordinate} ({qualifiers})" if qualifiers else f"{kind} {coordinate}"
+            versions[label].add(dependency.version)
+    return versions
+
+
+def _print_pom_changes(original: Path, edited: Path) -> None:
+    before = parse_pom(original.read_text(encoding="utf-8", errors="replace"))
+    after = parse_pom(edited.read_text(encoding="utf-8", errors="replace"))
+    if before is None or after is None:
+        return
+    original_versions = _declared_versions(before)
+    for label, versions in sorted(_declared_versions(after).items()):
+        previous = original_versions.get(label, set())
+        # A coordinate may have several versions in different profiles.
+        if versions == previous or len(versions) != 1 or len(previous) > 1:
+            continue
+        version = next(iter(versions))
+        old_version = next(iter(previous), None)
+        if version and old_version:
+            print(f"    Update {label} from {old_version} to {version}")
+        elif version and not previous:
+            print(f"    Add {label} with version {version}")
+        elif version:
+            print(f"    Set {label} to {version}")
+
+
+def _maven_diagnostics(lines: list[str], sandbox: Path) -> Iterator[str]:
+    resolved_sandbox = sandbox.resolve()
+    for line in lines:
+        if not line.startswith(("at ", "... ")):
+            yield line.replace(f"{resolved_sandbox}/", "").replace(f"{sandbox}/", "")
+
+
+def _print_attempts(attempts: list[dict[str, Any]], sandbox: Path) -> None:
+    if not attempts:
+        return
+    print("\nRepair attempts")
+    shown_prompts: set[Path] = set()
+    for attempt in attempts:
+        print(f"\nAttempt {attempt['index']}")
+        if evidence := attempt.get("input"):
+            print(f"  Input failure: {evidence['failureCategory']}")
+            diagnostics = list(_maven_diagnostics(evidence["mavenErrors"], sandbox))
+            if diagnostics:
+                print("  Maven errors before repair")
+                for line in diagnostics:
+                    print(f"    {line}")
+            else:
+                print("  No Maven error messages available.")
+
+        folder = attempt.get("outputFolder")
+        prompts = sorted((Path(folder) / "prompts").glob("*_prompt.txt")) if folder else []
+        # If attempt initialization failed, outputFolder can still refer to the previous attempt.
+        new_prompts = [path for path in prompts if path.is_file() and path not in shown_prompts]
+        if not new_prompts:
+            print("  No model prompt for this attempt.")
+        for number, path in enumerate(new_prompts, start=1):
+            prompt = path.read_text(encoding="utf-8")
+            print(f"\n  Model prompt {number} ({path.name})")
+            print("----- BEGIN PROMPT -----")
+            print(prompt, end="" if prompt.endswith("\n") else "\n")
+            print("----- END PROMPT -----")
+            shown_prompts.add(path)
+
+        print(f"  Result: {attempt['failureCategory']}")
+        if detail := attempt.get("error"):
+            print(f"    {detail.splitlines()[0]}")
+
+
+def _print_repair_explanation(attempts: list[dict[str, Any]], sandbox: Path) -> None:
+    decisions = [attempt for attempt in attempts if attempt.get("notes")]
+    if not decisions:
+        return
+    print("\nWhy the repair made these changes")
+    for attempt in decisions:
+        print(f"  Attempt {attempt['index']}")
+        if evidence := attempt.get("input"):
+            diagnostics = list(_maven_diagnostics(evidence["mavenErrors"], sandbox))
+            assertions = [line for line in diagnostics
+                          if line.lower().startswith(("expected:", "but:", "but was:"))]
+            relevant = [line for line in diagnostics
+                        if not line.startswith(("COMPILATION ERROR", "Tests run:"))]
+            for line in (assertions or relevant or diagnostics)[:2]:
+                print(f"    Maven reported: {line}")
+        for note in attempt["notes"]:
+            print(f"    {note}")
+        print(f"    Result: {attempt['failureCategory']}")
+
+
+def _dry_run_report(final: dict[str, Any], project: Path, sandbox: Path,
+                    changes: Changes, succeeded: bool) -> None:
+    print("\nDry-run repair summary")
+    if succeeded:
+        print("  Maven verification passed.")
+    else:
+        print("  Maven verification failed. Repair is incomplete.")
+
+    _print_repair_explanation(final.get("attempts", []), sandbox)
+
+    if changes:
+        print("\nFile changes" if succeeded else "\nCandidate file changes")
+        for relative in changes.modified:
+            print(f"  Update {relative}")
+            if relative.name == "pom.xml":
+                _print_pom_changes(project / relative, sandbox / relative)
+        for relative in changes.created:
+            print(f"  Create {relative}")
+
+    log_path = final.get("logFilePath")
+    if not succeeded and log_path and Path(log_path).is_file():
+        excerpt = list(islice(_maven_diagnostics(maven_error_lines(Path(log_path)), sandbox), 8))
+        if excerpt:
+            print("\nLatest Maven errors")
+            for line in excerpt:
+                print(f"  {line}")
+
+    maven = shlex.join([
+        final.get("mavenExecutable", "mvn"),
+        *maven_settings_args(final.get("mavenSettings")),
+        *MAVEN_BUILD_ARGS,
+    ])
+    environment = []
+    if java_home := os.getenv("JAVA_HOME"):
+        environment.append(f"JAVA_HOME={shlex.quote(java_home)}")
+    if locale := final.get("mavenTestLocale"):
+        print(f"\nMaven test locale: {locale}")
+        options = jvm_locale_options(locale)
+        environment.append(f'JAVA_TOOL_OPTIONS="${{JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }}{options}"')
+    print("\nAfter making the file changes, recheck from the same shell" if succeeded and changes
+          else "\nRecheck with Maven from the same shell")
+    print(f"  cd {shlex.quote(str(project))}")
+    print(f"  {' '.join([*environment, maven])}")
+
+
 def _report(final: dict[str, Any], project: Path, sandbox: Path,
             args: argparse.Namespace) -> int:
     attempts = final.get("attempts", [])
     succeeded = any(attempt["successful"] for attempt in attempts)
     changes = _changed_files(project, sandbox)
+    if args.dry_run:
+        _print_attempts(attempts, sandbox)
+        _dry_run_report(final, project, sandbox, changes, succeeded)
+        if changes:
+            status = "Maven tests passed" if succeeded else "candidate, Maven build still fails"
+            print(f"\nFinal patch ({status})")
+            _print_patch(project, sandbox, changes)
+        else:
+            print("\nFinal patch\nNo file changes.")
+        return 0 if succeeded else 1
+
     locale = final.get("mavenTestLocale")
     if locale:
         options = jvm_locale_options(locale)
@@ -293,20 +466,13 @@ def _report(final: dict[str, Any], project: Path, sandbox: Path,
         return 1
 
     print()
-    for relative in changes.modified:
-        print(_diff(project / relative, sandbox / relative))
-    for relative in changes.created:
-        print(f"new file: {relative}")
-        print(_diff(Path(os.devnull), sandbox / relative))
+    _print_patch(project, sandbox, changes)
     print(f"{len(changes)} file(s) changed; "
           f"build {'passes' if succeeded else 'STILL FAILS'}")
 
     if not succeeded:
         print("\nNot applying: the build still fails after repair.")
         return 1
-    if args.dry_run:
-        print("\n--dry-run: not applying.")
-        return 0
     if not (args.yes or _confirm("\nApply? [y/N] ")):
         print("not applied.")
         return 0

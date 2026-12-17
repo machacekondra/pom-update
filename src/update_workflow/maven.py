@@ -41,6 +41,7 @@ ERROR_LINE_RE = re.compile(r"\[ERROR\] .*?:\[(\d+),\d+\]")
 ERROR_PATH_RE = re.compile(r"/[^:/]+(/[^\[\]:]+)")
 JAVA_VERSION_RE = re.compile(r"class file has wrong version (\d+\.\d+), should be (\d+\.\d+)", re.I)
 DEPENDENCY_TREE_ENTRY = re.compile(r"^\[INFO\] ((?:\|  |   )*)(?:\+- |\\- )(.+)$")
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def maven_settings_args(settings: str | Path | None) -> list[str]:
@@ -111,6 +112,24 @@ def classify_log(log_path: str | Path) -> str:
         if pattern.search(content):
             return category
     return "UNKNOWN_FAILURE"
+
+
+def maven_error_lines(log_path: Path) -> list[str]:
+    """Take Maven's error lines and their exception and stack trace details."""
+    lines: dict[str, None] = {}
+    after_error = False
+    with log_path.open(encoding="utf-8", errors="replace") as log:
+        for raw_line in log:
+            line = ANSI_ESCAPE_RE.sub("", raw_line).strip()
+            if line.startswith("[ERROR]"):
+                after_error = True
+                line = line.removeprefix("[ERROR]").strip()
+            elif line.startswith("[") or not after_error:
+                after_error = False
+                continue
+            if line:
+                lines.setdefault(line, None)
+    return list(lines)
 
 
 def log_compilation_errors(log_path: str | Path) -> None:

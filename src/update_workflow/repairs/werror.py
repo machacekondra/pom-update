@@ -23,8 +23,8 @@ RELAXED_SETTINGS = {
 POM_NAMESPACE = "http://maven.apache.org/POM/4.0.0"
 
 
-def _replace_werror_java_version(project: Path) -> None:
-    """Relax the compiler settings in the POM, in place.
+def _replace_werror_java_version(project: Path) -> list[str]:
+    """Relax the compiler settings in the POM and return the changed settings.
 
     The original is recoverable from Git -- `new_branch` commits before any
     repair touches the tree -- so this leaves no `pom_backup.xml` behind for
@@ -32,7 +32,7 @@ def _replace_werror_java_version(project: Path) -> None:
     """
     pom = project / "pom.xml"
     if not pom.is_file():
-        return
+        return []
 
     # Keep comments, and keep the POM namespace unprefixed. The default
     # parser drops every comment and rewrites `<project>` as `<ns0:project>`,
@@ -44,16 +44,20 @@ def _replace_werror_java_version(project: Path) -> None:
     try:
         tree = ElementTree.parse(pom, parser)
     except ElementTree.ParseError:
-        return
+        return []
+    changed: set[str] = set()
     for element in tree.getroot().iter():
         if not isinstance(element.tag, str):
             continue  # a comment or processing instruction
         # Every occurrence, not just the first: a multi-module POM can set
         # the same property in a profile as well as at the top level.
-        value = RELAXED_SETTINGS.get(element.tag.rsplit("}", 1)[-1])
-        if value is not None:
+        name = element.tag.rsplit("}", 1)[-1]
+        value = RELAXED_SETTINGS.get(name)
+        if value is not None and element.text != value:
             element.text = value
+            changed.add(f"{name}={value}")
     tree.write(pom, encoding="utf-8", xml_declaration=True)
+    return sorted(changed)
 
 
 def repair_werror(state: dict[str, Any]) -> dict[str, Any]:
@@ -65,13 +69,20 @@ def repair_werror(state: dict[str, Any]) -> dict[str, Any]:
     if previous != "WERROR_FAILURE":
         new_branch(project, "repair_werror")
     log_content = log_path.read_text(encoding="utf-8", errors="replace")
+    changed = []
     if "system modules path not set in conjunction with -source 11" in log_content:
-        _replace_werror_java_version(project)
+        changed = _replace_werror_java_version(project)
     new_log_path = log_path.parent / "output.log"
     builder_for(state).build(project, new_log_path)
     commit_changes(project, "Werror incompatibility repair")
-    return {
+    delta: dict[str, Any] = {
         "failureCategory": classify_log(new_log_path),
         "previousFailureCategory": "WERROR_FAILURE",
         "logFilePath": str(new_log_path),
     }
+    if changed and state.get("captureAttemptDetails"):
+        delta["repairNotes"] = [
+            "Maven failed on a compiler warning about the Java 11 source level. "
+            f"The POM adjusts these compiler settings ({', '.join(changed)})."
+        ]
+    return delta

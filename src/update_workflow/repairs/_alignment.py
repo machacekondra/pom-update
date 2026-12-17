@@ -171,9 +171,15 @@ def repair_local_alignment(state: dict[str, Any]) -> dict[str, Any] | None:
     pom.write_text(updated, encoding="utf-8")
     commit_changes(project, "Align Maven companion dependencies")
     built = builder_for(state).build(project, patch_folder / "output.log")
-    return {
+    delta: dict[str, Any] = {
         "failureCategory": classify_log(built.log_path),
         "logFilePath": str(built.log_path),
         # Let the next source repair create its own branch from the alignment.
         "previousFailureCategory": None,
     }
+    if state.get("captureAttemptDetails"):
+        delta["repairNotes"] = [
+            f"Maven selected incompatible companion versions for {group}:{artifact} {version}. "
+            f"The POM requests the versions required by the updated dependency ({', '.join(changes)})."
+        ]
+    return delta

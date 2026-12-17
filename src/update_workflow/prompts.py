@@ -123,11 +123,13 @@ def _error_lines(errors: list[dict[str, Any]], collapse: bool) -> list[str]:
     return lines
 
 
-def build_prompt(context: PromptContext) -> str:
+def build_prompt(context: PromptContext, *, explain: bool = False) -> str:
     """The repair prompt, over the whole failing set."""
     api_changes = context.api_changes
+    role = "Act as an Automatic Program Repair (APR) tool"
+    output = "." if explain else ", reply only with code, without explanation."
     header = (
-        "Act as an Automatic Program Repair (APR) tool, reply only with code, without explanation.\n"
+        f"{role}{output}\n"
         "You are specialized in breaking dependency updates, in which the failure is caused by an external dependency.\n"
         "To solve the failure you can only work on the client code."
     )
@@ -200,7 +202,7 @@ def build_prompt(context: PromptContext) -> str:
         "Verification:\n"
         "The repair workflow will rebuild the project after applying your edits. Do not claim the build passed; the rebuild result determines that.\n\n"
         f"{source_block}{api_block}\n\n"
-        f"{EDIT_FORMAT}"
+        f"{edit_format(explain=explain)}"
     )
     return prompt
 
@@ -208,7 +210,7 @@ def build_prompt(context: PromptContext) -> str:
 #: How edits come back. Search/replace rather than the whole class: a model
 #: asked to reproduce a long file elides the middle, and the elision used to
 #: be written straight over the source.
-EDIT_FORMAT = f"""\
+_EDIT_BLOCKS = f"""\
 Reply with one or more edits. Each one starts with the path of the file it
 applies to, exactly as given above, then:
 
@@ -227,9 +229,30 @@ Rules:
 - Use a separate block for each place that changes, and repeat the path
   whenever you move to a different file.
 - Edit as many of the given files as the repair needs.
-- Output only the paths and blocks. No explanation, no fences, and never a
-  whole class.\
 """
+
+EDIT_FORMAT = _EDIT_BLOCKS + (
+    "- Output only the paths and blocks. No explanation, no fences, and never a\n"
+    "  whole class."
+)
+
+
+def edit_format(*, explain: bool = False) -> str:
+    if not explain:
+        return EDIT_FORMAT
+    return _EDIT_BLOCKS + (
+        "- Output paths and edit blocks without fences or whole classes.\n"
+        "- Finish with one line starting with REPAIR_NOTE=. In one or two sentences, "
+        "name the diagnostic your proposal addresses and describe the effect of the change. "
+        "Leave the build result to the workflow."
+    )
+
+
+def repair_note(response: str) -> str | None:
+    last = response.rstrip().rpartition("\n")[2].strip()
+    if last.startswith("REPAIR_NOTE="):
+        return last.removeprefix("REPAIR_NOTE=").strip()[:500] or None
+    return None
 
 
 def retry_prompt(previous: str, rejected: list[Rejected]) -> str:

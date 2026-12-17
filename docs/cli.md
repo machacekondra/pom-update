@@ -21,7 +21,7 @@ update-workflow fix
 | `-s`, `--settings FILE` | `$MAVEN_SETTINGS` | `settings.xml` for every Maven call |
 | `--max-attempts N` | `$MAX_ATTEMPT` or 3 | Repair attempts |
 | `--yes` | off | Apply without asking |
-| `--dry-run` | off | Show the patch and exit |
+| `--dry-run` | off | Show each repair attempt, the patch, and build verification |
 | `-v`, `--verbose` | off | DEBUG logging and tracebacks |
 
 Exit codes: `0` success (including "nothing to repair", a declined apply, and
@@ -148,20 +148,24 @@ back to a prompt without API-diff information.
 
 ## Reporting and applying
 
-`_changed_files` walks the sandbox for `*.java` outside `target/` and compares
-bytes against the original project, returning project-relative paths. Files the
-repair *created* are not included: a path with no counterpart in the original
-project is skipped.
+The CLI compares the sandbox with the original project and prints a unified
+diff for files the repair modified or created. It skips build output and
+scratch files.
 
-Then:
+With `--dry-run`, the report shows the Maven errors that led to each attempt,
+the full prompt for each model call (including retries), and the attempt's
+result. The summary explains why the repair tried each change, lists the
+final file edits and Maven verification result, and gives a command that
+uses the same Maven settings and any selected test locale. Model explanations
+come from the same replies as the edits.
+If the build still fails, the summary labels the edits as candidates and
+includes an excerpt from the latest Maven errors. The report ends with the
+final patch as a unified diff and its verification status.
 
-- **No changes** → print each attempt's category or error and exit 1.
-- **Changes** → print `diff -u` per file and whether the build passes.
-  - Build still fails → do not apply; exit 1.
-  - `--dry-run` → do not apply; exit 0.
-  - `--yes`, or `y`/`yes` at the prompt → `copyfile` each changed file over the
-    original; exit 0.
-  - Anything else, or a non-TTY stdin → not applied; exit 0.
+- A failed build exits 1.
+- A passing build with no file edits, including a locale-only repair, exits 0.
+- A passing dry run prints the edits and exits 0.
+- To apply a verified patch, use `--yes` or answer `y` at the prompt.
 
 Because `_confirm` returns `False` when stdin is not a TTY, piping the command
 never applies a patch by accident — pass `--yes` in a script.
