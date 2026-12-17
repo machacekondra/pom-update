@@ -1,7 +1,7 @@
 """`update-workflow fix` -- repair a build broken by a dependency bump.
 
-Runs against the developer's own checkout with their own Maven. Nothing is
-written to their sources until they have seen the diff and said yes.
+Builds a copy of the checkout with host Maven or a Maven container. The
+checkout is updated only when the verified patch is approved.
 """
 
 from __future__ import annotations
@@ -11,23 +11,24 @@ import logging
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from ..builders import MAVEN_BUILD_ARGS
+from ..builders import MAVEN_BUILD_ARGS, ContainerBuilder, builder_for
 from ..config import load_config
 from ..graph import build_graph
 from ..jvm_locale import jvm_locale_options
-from ..maven import classify_log, maven_error_lines, maven_settings_args
+from ..maven import classify_log, maven_error_lines, maven_exception_details, maven_settings_args
 from ..process import run
 from .detect import DependencyBump, Pom, detect_bump, parse_pom
 from .jars import resolve_jars
+from .java import detect_java, maven_image, maven_runtime_java
 
 LOG = logging.getLogger("update_workflow.cli")
 
@@ -51,6 +52,15 @@ def _parser() -> argparse.ArgumentParser:
     fix.add_argument("-s", "--settings", metavar="FILE",
                      help="Maven settings.xml to build with "
                           "(default: $MAVEN_SETTINGS, else Maven's own)")
+    environment = fix.add_mutually_exclusive_group()
+    environment.add_argument("--maven-image", metavar="IMAGE",
+                             help="override the Maven/JDK image selected from the project")
+    environment.add_argument("--java-version", type=int, metavar="MAJOR",
+                             help="choose the JDK major for the default Maven image")
+    environment.add_argument("--local-maven", action="store_true",
+                             help="use host Maven and its JDK")
+    fix.add_argument("--container-engine", choices=("podman", "docker"),
+                     help="container engine (default: first installed of Podman or Docker)")
     fix.add_argument("--max-attempts", type=int,
                      default=int(os.getenv("MAX_ATTEMPT", "3")),
                      help="repair attempts before giving up (default: 3)")
@@ -140,6 +150,30 @@ def _run_fix(args: argparse.Namespace) -> int:
     # After load_config(), so MAVEN_SETTINGS can live in .env like the rest.
     settings = _settings_file(args.settings or os.getenv("MAVEN_SETTINGS"))
 
+    engine = args.container_engine
+    image = args.maven_image
+    java_version = None
+    if args.local_maven and engine:
+        print("--container-engine requires a container build. Remove --local-maven to use it.", file=sys.stderr)
+        return 2
+    if not args.local_maven:
+        engine = engine or next((name for name in ("podman", "docker") if shutil.which(name)), None)
+        if engine is None or not shutil.which(engine):
+            print(f"Could not find {engine or 'Podman or Docker'}. Install a container engine or use --local-maven.",
+                  file=sys.stderr)
+            return 2
+        if not image:
+            try:
+                if args.java_version is None:
+                    java_version, java_source = detect_java(project)
+                else:
+                    java_version, java_source = args.java_version, "--java-version"
+                image = maven_image(java_version)
+            except (OSError, ValueError) as error:
+                print(error, file=sys.stderr)
+                return 2
+            print(f"Selected Java {java_version} from {java_source}: {image}")
+
     bump = _explicit_bump(args)
     if bump is None:
         # Uncommitted bump first, then the previous commit: a Dependabot or
@@ -159,7 +193,10 @@ def _run_fix(args: argparse.Namespace) -> int:
         return 2
     print(f"detected: {bump}")
 
-    workspace = Path(tempfile.mkdtemp(prefix="update-workflow-"))
+    # Podman Machine and Docker Desktop can share the home directory with the
+    # Linux VM. macOS's default temporary directory is outside that share.
+    temp_root = Path.home() if engine and sys.platform == "darwin" else None
+    workspace = Path(tempfile.mkdtemp(prefix="update-workflow-", dir=temp_root))
     try:
         # The repair edits sources in place and uses Git for its own
         # bookkeeping -- branches and commits. That is fine against a
@@ -171,30 +208,6 @@ def _run_fix(args: argparse.Namespace) -> int:
                         ignore=shutil.ignore_patterns(".git", "target"))
 
         log_path = workspace / "maven.log"
-        print("building... ", end="", flush=True)
-        from ..builders import LocalBuilder
-
-        LocalBuilder(settings=str(settings) if settings else None).build(
-            sandbox, log_path
-        )
-        category = classify_log(log_path)
-        if category == "BUILD_SUCCESS":
-            print("ok -- nothing to repair")
-            return 0
-        print(category)
-
-        # Stage both jars beside the project so the Spoon/japicmp analysis can
-        # run. Best effort: the repair uses the API diff when it is there and
-        # the plain prompt when it is not, so neither branch below is fatal.
-        if bump.kind != "dependency":
-            # A parent or an imported BOM is packaging, not code: there is no
-            # jar whose API could have changed. It still names the version
-            # move for the prompt.
-            print(f"a {bump.kind} bump has no jar to diff; "
-                  "repairing without the API diff")
-        elif resolve_jars(bump, sandbox.parent, settings) is None:
-            print("could not resolve both jars; repairing without the API diff")
-
         state: dict[str, Any] = {
             "pipeline": {
                 "clientFolder": str(sandbox),
@@ -210,7 +223,7 @@ def _run_fix(args: argparse.Namespace) -> int:
                     "newVersion": bump.new_version,
                 },
             },
-            "buildMode": "local",
+            "buildMode": "container" if engine else "local",
             "mavenSettings": str(settings) if settings else None,
             "dockerImage": "",
             "logFilePath": str(log_path),
@@ -219,6 +232,44 @@ def _run_fix(args: argparse.Namespace) -> int:
             "attemptNumber": 1,
             "attempts": [],
         }
+        if engine:
+            state.update(containerEngine=engine, mavenImage=image)
+        builder = builder_for(state)
+        try:
+            if java_version is not None:
+                assert isinstance(builder, ContainerBuilder)
+                print("Checking the container's Maven runtime...", flush=True)
+                version = builder.run_maven(sandbox, ["--version"])
+                runtime = maven_runtime_java(version.stdout) if version.returncode == 0 else None
+                if runtime != java_version:
+                    actual = f"Java {runtime}" if runtime is not None else "an unreadable Java version"
+                    raise RuntimeError(
+                        f"Maven in {image} reported {actual}; expected Java {java_version}. "
+                        "Choose an image with the required JDK using --maven-image."
+                    )
+            print(f"building with {engine} using {image}... " if engine else "building... ",
+                  end="", flush=True)
+            builder.build(sandbox, log_path)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            print(f"\nCould not run the Maven build: {error}", file=sys.stderr)
+            return 2
+        category = classify_log(log_path)
+        if category == "BUILD_SUCCESS":
+            print("ok -- nothing to repair")
+            return 0
+        print(category)
+
+        # Stage both jars beside the sandbox for the optional API-diff helper.
+        if bump.kind != "dependency":
+            print(f"a {bump.kind} bump has no jar to diff; "
+                  "repairing without the API diff")
+        else:
+            if isinstance(builder, ContainerBuilder):
+                jars = resolve_jars(bump, sandbox.parent, settings, container=builder, project=sandbox)
+            else:
+                jars = resolve_jars(bump, sandbox.parent, settings)
+            if jars is None:
+                print("could not resolve both jars; repairing without the API diff")
 
         print("repairing...")
         final = build_graph().invoke(
@@ -359,7 +410,19 @@ def _print_attempts(attempts: list[dict[str, Any]], sandbox: Path) -> None:
 
         print(f"  Result: {attempt['failureCategory']}")
         if detail := attempt.get("error"):
-            print(f"    {detail.splitlines()[0]}")
+            for line in detail.splitlines():
+                print(f"    {line}")
+        if attempt["failureCategory"] == "ERROR_MODEL_RESPONSE":
+            for path in new_prompts:
+                response_path = path.parent.parent / "responses" / path.name.replace(
+                    "_prompt.txt", "_model_response.txt",
+                )
+                if response_path.is_file():
+                    response = response_path.read_text(encoding="utf-8")
+                    print(f"\n  Model reply ({response_path.name})")
+                    print("----- BEGIN MODEL REPLY -----")
+                    print(response.rstrip() or "(empty reply)")
+                    print("----- END MODEL REPLY -----")
 
 
 def _print_repair_explanation(attempts: list[dict[str, Any]], sandbox: Path) -> None:
@@ -382,11 +445,19 @@ def _print_repair_explanation(attempts: list[dict[str, Any]], sandbox: Path) -> 
         print(f"    Result: {attempt['failureCategory']}")
 
 
+def _container_recheck(state: dict[str, Any], project: Path) -> str:
+    builder = builder_for(state)
+    assert isinstance(builder, ContainerBuilder)
+    return shlex.join(builder.command(project, MAVEN_BUILD_ARGS))
+
+
 def _dry_run_report(final: dict[str, Any], project: Path, sandbox: Path,
                     changes: Changes, succeeded: bool) -> None:
     print("\nDry-run repair summary")
     if succeeded:
         print("  Maven verification passed.")
+    elif final.get("failureCategory") == "ERROR_MODEL_RESPONSE":
+        print("  The last model reply was rejected before Maven could verify its edits.")
     else:
         print("  Maven verification failed. Repair is incomplete.")
 
@@ -403,11 +474,26 @@ def _dry_run_report(final: dict[str, Any], project: Path, sandbox: Path,
 
     log_path = final.get("logFilePath")
     if not succeeded and log_path and Path(log_path).is_file():
-        excerpt = list(islice(_maven_diagnostics(maven_error_lines(Path(log_path)), sandbox), 8))
+        errors = maven_error_lines(Path(log_path))
+        excerpt = list(_maven_diagnostics(errors, sandbox))[:8]
         if excerpt:
             print("\nLatest Maven errors")
             for line in excerpt:
                 print(f"  {line}")
+            causes = _maven_diagnostics(maven_exception_details(errors), sandbox)
+            deeper_causes = [line for line in causes if line not in excerpt][-8:]
+            if deeper_causes:
+                print("\nNested exception details")
+                for line in deeper_causes:
+                    print(f"  {line}")
+
+    print("\nAfter making the file changes, recheck from the same shell" if succeeded and changes
+          else "\nRecheck with Maven from the same shell")
+    if final.get("buildMode") == "container":
+        if locale := final.get("mavenTestLocale"):
+            print(f"  Maven test locale: {locale}")
+        print(f"  {_container_recheck(final, project)}")
+        return
 
     maven = shlex.join([
         final.get("mavenExecutable", "mvn"),
@@ -421,8 +507,6 @@ def _dry_run_report(final: dict[str, Any], project: Path, sandbox: Path,
         print(f"\nMaven test locale: {locale}")
         options = jvm_locale_options(locale)
         environment.append(f'JAVA_TOOL_OPTIONS="${{JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }}{options}"')
-    print("\nAfter making the file changes, recheck from the same shell" if succeeded and changes
-          else "\nRecheck with Maven from the same shell")
     print(f"  cd {shlex.quote(str(project))}")
     print(f"  {' '.join([*environment, maven])}")
 
@@ -445,8 +529,12 @@ def _report(final: dict[str, Any], project: Path, sandbox: Path,
 
     locale = final.get("mavenTestLocale")
     if locale:
-        options = jvm_locale_options(locale)
-        print(f'\nMaven test locale {locale}. To reproduce, set JAVA_TOOL_OPTIONS="{options}".')
+        if final.get("buildMode") == "container":
+            print(f"\nMaven test locale {locale}. Recheck with the same image and locale.")
+            print(f"  {_container_recheck(final, project)}")
+        else:
+            options = jvm_locale_options(locale)
+            print(f'\nMaven test locale {locale}. To reproduce, set JAVA_TOOL_OPTIONS="{options}".')
 
     if not changes:
         # A green build with nothing changed is not a repair -- it means the

@@ -18,9 +18,9 @@ helper, the benchmark runner, the CLI, configuration and development notes.
 
 - Python 3.11+
 - Java 21+ and Maven, to build the Spoon/japicmp helper
-- Git and Docker command-line tools, with Docker daemon access
+- Git and a running Podman or Docker engine for CLI container builds
 - An LLM API key for the selected provider
-- BUMP benchmark JSON records and the Docker images they reference
+- Docker and the BUMP records and images for benchmark runs
 
 ## Setup
 
@@ -44,8 +44,10 @@ update-workflow fix
 ```
 
 It works out which dependency moved (from the working tree, or the last
-commit), builds the project with your Maven, repairs the failure, shows you
-the diff, and applies it only if you say yes.
+commit), selects a Maven container based on the project's JDK, repairs the
+failure, and shows the diff for approval. Choose a different image with
+`--maven-image` or use your installed Maven with `--local-maven`.
+[Container build options](docs/cli.md#build-with-a-maven-container)
 
 Detection resolves versions the way Maven does, so it sees the shapes real
 projects use: `${property}` versions, dependencies managed by
@@ -56,8 +58,10 @@ actually changed.
 
 ```
 $ update-workflow fix
+Selected Java 17 from pom.xml: docker.io/library/maven:3.9.11-eclipse-temurin-17
 detected: org.apache.commons:commons-lang3 3.12.0 -> 3.17.0
-building... COMPILATION_FAILURE
+Checking the container's Maven runtime...
+building with podman using docker.io/library/maven:3.9.11-eclipse-temurin-17... COMPILATION_FAILURE
 repairing...
 
 --- src/main/java/demo/Client.java

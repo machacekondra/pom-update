@@ -7,12 +7,17 @@ pulls them out of its reproduction images; locally they are either already in
 
 from __future__ import annotations
 
+import logging
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..builders import ContainerBuilder
 from ..maven import maven_settings_args
 from ..process import run
 from .detect import DependencyBump
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -46,22 +51,29 @@ def _jar_path(repository: Path, bump: DependencyBump, version: str) -> Path:
 
 
 def resolve_jars(bump: DependencyBump, destination: Path,
-                 settings: str | Path | None = None) -> JarPair | None:
+                 settings: str | Path | None = None, *,
+                 container: ContainerBuilder | None = None,
+                 project: Path | None = None) -> JarPair | None:
     """Return both jars, fetching anything missing. None if either is absent.
 
     A missing jar is not fatal: the caller falls back to a prompt without API
     diff information rather than failing the repair outright.
     """
-    repository = _local_repository(settings)
+    repository = container.repository(project) if container and project else _local_repository(settings)
     resolved: dict[str, Path] = {}
     for version in (bump.previous_version, bump.new_version):
         jar = _jar_path(repository, bump, version)
         if not jar.is_file():
-            run(
-                ["mvn", *maven_settings_args(settings), "-q", "-B", "dependency:get",
-                 f"-Dartifact={bump.group_id}:{bump.artifact_id}:{version}:jar"],
-                check=False,
-            )
+            arguments = ["-q", "-B", "dependency:get",
+                         f"-Dartifact={bump.group_id}:{bump.artifact_id}:{version}:jar"]
+            if container and project:
+                try:
+                    container.run_maven(project, arguments)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                    LOG.debug("Could not resolve %s in the Maven container", jar.name, exc_info=True)
+                    return None
+            else:
+                run(["mvn", *maven_settings_args(settings), *arguments], check=False)
         if not jar.is_file():
             return None
         resolved[version] = jar

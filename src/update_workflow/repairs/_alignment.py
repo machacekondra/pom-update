@@ -9,7 +9,7 @@ from typing import Any
 from xml.dom import Node, minidom
 from xml.parsers import expat
 
-from ..builders import builder_for
+from ..builders import ContainerBuilder, builder_for
 from ..git import commit_changes, new_branch
 from ..maven import classify_log, maven_companion_conflicts
 from ._pom_xml import child as _child, children as _children, element_ranges
@@ -133,7 +133,7 @@ def align_pom(text: str, upgraded: tuple[str, str],
 
 def repair_local_alignment(state: dict[str, Any]) -> dict[str, Any] | None:
     """Apply the Maven-backed alignment as one repair attempt, when available."""
-    if state.get("buildMode") != "local":
+    if state.get("buildMode") not in {"local", "container"}:
         return None
     dependency = state.get("breakingUpdate", {}).get("updatedDependency", {})
     group = dependency.get("dependencyGroupID")
@@ -152,10 +152,12 @@ def repair_local_alignment(state: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     LOG.info("Checking Maven's dependency tree for companion version conflicts")
+    builder = builder_for(state)
     conflicts = maven_companion_conflicts(
         project, (group, artifact, version),
         maven=state.get("mavenExecutable", "mvn"),
         settings=state.get("mavenSettings"),
+        run_maven=builder.run_maven if isinstance(builder, ContainerBuilder) else None,
     )
     if not conflicts:
         return None
@@ -170,7 +172,7 @@ def repair_local_alignment(state: dict[str, Any]) -> dict[str, Any] | None:
         LOG.info("Aligning Maven companion dependency %s", change)
     pom.write_text(updated, encoding="utf-8")
     commit_changes(project, "Align Maven companion dependencies")
-    built = builder_for(state).build(project, patch_folder / "output.log")
+    built = builder.build(project, patch_folder / "output.log")
     delta: dict[str, Any] = {
         "failureCategory": classify_log(built.log_path),
         "logFilePath": str(built.log_path),

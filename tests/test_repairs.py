@@ -309,7 +309,18 @@ def test_the_java_version_repair_refuses_local_mode_instead_of_using_docker(case
     state, _, _ = case
     assert state["buildMode"] == "local"
 
-    with pytest.raises(RuntimeError, match="local build mode cannot do"):
+    with pytest.raises(RuntimeError, match="--maven-image"):
+        java_version.repair_java_version(state)
+
+
+def test_java_version_failure_reports_required_jdk_for_chosen_image(case):
+    from update_workflow.repairs import java_version
+
+    state, _, _ = case
+    state.update(buildMode="container", mavenImage="maven:java17")
+    Path(state["logFilePath"]).write_text("class file has wrong version 65.0, should be 61.0\n")
+
+    with pytest.raises(RuntimeError, match=r"requires Java 21.*--maven-image.*maven:java17"):
         java_version.repair_java_version(state)
 
 
@@ -449,6 +460,7 @@ class TestSearchReplaceEdits:
         delta = compilation.repair_compilation(state)
 
         assert delta["failureCategory"] == "ERROR_MODEL_RESPONSE"
+        assert "does not appear in the file" in delta["lastError"]
         assert (project / "src/main/java/com/example/Client.java").read_text() == SOURCE
 
     def test_the_retry_prompt_is_kept_as_an_artifact(self, case, stub, monkeypatch):

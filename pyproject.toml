@@ -13,6 +13,7 @@ license-files = ["LICENSE"]
 dependencies = [
     "langgraph>=1.0,<2.0",
     "python-dotenv>=1.0,<2.0",
+    "PyYAML>=6.0,<7.0",
     # Pin the SDK release used by the unified provider adapter. LiteLLM's
     # provider/model interface replaces the four direct provider clients.
     "litellm==1.112.4",

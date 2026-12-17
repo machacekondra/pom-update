@@ -8,8 +8,9 @@ for that reason — for a compilation failure, that means asking an LLM for a
 patched source file — rebuilds, and repeats until the build passes or the
 attempt budget runs out.
 
-**`update-workflow fix`** ([CLI](cli.md)) is the product: one project, the
-developer's own checkout, their own Maven, nothing written without approval.
+**`update-workflow fix`** ([CLI](cli.md)) repairs a developer's project in a
+sandbox and applies the patch with their approval. The default build uses a
+Maven container selected from the project's JDK configuration.
 
 The repository also holds an evaluation harness in
 [`evaluation/`](../evaluation/README.md) that drives the same engine over many
@@ -18,9 +19,8 @@ the results. It is how a prompt change is shown to help or hurt. It depends on
 the package; **the package does not depend on it**, is built without it, and
 CI proves that by importing the wheel somewhere the harness does not exist.
 
-Both build the same LangGraph state machine and invoke it on the same state
-schema. The difference is confined to two state keys (`buildMode`,
-`mavenSettings`) and who prepares the project directory.
+Both build the same LangGraph state machine and use the same state schema.
+Each supplies its build configuration and prepares the project directory.
 
 ## Component map
 
@@ -134,7 +134,7 @@ runner discards every attempt the case had already completed — results are onl
 written once the graph returns.
 
 **The builder is chosen from state, never stored in it.** `builders.builder_for`
-reads `buildMode` and `mavenSettings` out of the (JSON-serialisable) state. A
+reads the build mode and its settings from the JSON-serialisable state. A
 `Builder` object in the state would break checkpointing.
 
 **State keys must be declared.** LangGraph drops keys absent from

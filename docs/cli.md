@@ -19,6 +19,10 @@ update-workflow fix
 | `--dependency GROUP:ARTIFACT` | — | Skip detection |
 | `--from` / `--to` | — | Versions, required with `--dependency` |
 | `-s`, `--settings FILE` | `$MAVEN_SETTINGS` | `settings.xml` for every Maven call |
+| `--maven-image IMAGE` | selected from the project JDK | Maven and JDK image for the build and repair attempts |
+| `--java-version MAJOR` | detected | Choose the JDK for the default Maven image |
+| `--container-engine podman\|docker` | first installed of Podman and Docker | Engine for container builds |
+| `--local-maven` | off | Use host Maven and its JDK |
 | `--max-attempts N` | `$MAX_ATTEMPT` or 3 | Repair attempts |
 | `--yes` | off | Apply without asking |
 | `--dry-run` | off | Show each repair attempt, the patch, and build verification |
@@ -43,13 +47,14 @@ configuration error.
 3. **Detect the bump** (below), or take it from `--dependency/--from/--to`.
 4. **Sandbox.** `copytree` the project to a temp directory, excluding `.git`
    and `target`.
-5. **Build** the sandbox with `LocalBuilder` and classify the log. A
+5. **Build** the sandbox with the selected Maven image or with host Maven
+   when requested, then classify the log. A
    `BUILD_SUCCESS` here means there is nothing to repair; exit 0.
 6. **API-diff only:** stage both jars beside the sandbox. If either cannot be
    resolved, print a notice and continue without API-diff information rather
    than failing.
 7. **Run the graph** in-process — `build_graph().invoke(state, …)`, no
-   checkpointer. The state sets `buildMode: "local"`, `mavenSettings`, a
+   checkpointer. The state records the selected build mode, `mavenSettings`, a
    synthetic `breakingUpdate` with `breakingCommit: "local"`, and
    `outPutPatchFolder` inside the temp workspace.
 8. **Report and apply** (below).
@@ -58,6 +63,42 @@ configuration error.
 The graph classifies the log again in its `classify` node. The CLI's own
 classification exists to short-circuit a passing build and to print the
 category before the repair starts.
+
+## Build with a Maven container
+
+Container builds are the default. The CLI looks for a single JDK in
+GitHub Actions jobs that set up Java and run Maven. If those jobs supply
+no JDK, it checks compiler release, target, and source settings in the
+checkout's POMs and local parents, with `java.version` as a fallback.
+When the declaration is missing or ambiguous, choose
+`--java-version MAJOR` or `--maven-image IMAGE`.
+
+The automatic images use Eclipse Temurin JDK 8, 11, 17, 21, or 25 with
+Maven 3.9.11, or JDK 26 with Maven 3.9.16. The CLI prints its choice and
+checks the JDK reported by Maven before running the build. For other JDKs
+or a project that uses a remote parent, profile, or toolchain to determine
+its build JDK, supply an explicit image when needed.
+
+```bash
+update-workflow fix --dry-run
+
+update-workflow fix --dry-run --container-engine podman --java-version 17
+
+update-workflow fix --dry-run --container-engine podman \
+  --maven-image docker.io/library/maven:3.9.11-eclipse-temurin-21
+```
+
+Use `--container-engine docker` for Docker. On macOS, start Podman Machine
+or Docker Desktop first. A registry digest in `--maven-image` pins the exact
+image contents across runs. See the [official Maven images](https://hub.docker.com/_/maven).
+
+The initial build, dependency lookups, and repair rebuilds use the same
+image and a Maven repository shared within that run. Use `--settings FILE`
+for mirrors and private repositories. The settings file must be available
+to the container engine as a bind mount. Dry runs print a container command
+for verifying the resulting patch. If Maven reports a class-file version
+mismatch, rerun with an image that has the required JDK. The optional
+Spoon/japicmp helper still uses the host Java installation.
 
 ## Why a sandbox
 
@@ -154,12 +195,14 @@ scratch files.
 
 With `--dry-run`, the report shows the Maven errors that led to each attempt,
 the full prompt for each model call (including retries), and the attempt's
-result. The summary explains why the repair tried each change, lists the
-final file edits and Maven verification result, and gives a command that
+result. It includes model call errors and shows rejected replies with the
+reason they could not be applied. The summary explains why the repair tried
+each change, lists the final file edits and Maven result, and gives a command that
 uses the same Maven settings and any selected test locale. Model explanations
 come from the same replies as the edits.
 If the build still fails, the summary labels the edits as candidates and
-includes an excerpt from the latest Maven errors. The report ends with the
+includes an excerpt from the latest Maven errors and any deeper exception
+causes. The report ends with the
 final patch as a unified diff and its verification status.
 
 - A failed build exits 1.

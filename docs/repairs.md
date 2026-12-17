@@ -22,7 +22,7 @@ unchanged, which is what the early "nothing to do" exits want.
 
 `repairs/compilation.py` handles compiler errors.
 
-For a missing class file in a local build, the workflow first checks whether
+For a missing class file in a CLI build, the workflow first checks whether
 Maven selected a conflicting version of a direct dependency of the upgraded
 library. When it can align those versions in the root POM, it rebuilds before
 asking the model to edit source code.
@@ -128,11 +128,10 @@ JDK the build uses.
 5. Rebuild into `<project>/../output.log`, commit, return the new category plus
    the new image and log path.
 
-This node always builds in Docker; it does not go through `builders.py`,
-because its whole mechanism is "rebuild on a different JDK" and that means a
-container. Under `buildMode: local` it therefore refuses with an explanation
-rather than pulling an image the developer never asked for; `_guarded` turns
-that into `REPAIR_ERROR` and the message reaches the attempt record.
+The batch runner handles this repair with a Docker reproduction image. The
+CLI records the JDK mismatch in the attempt report. Rerun the CLI on a newer
+host JDK or choose a suitable image with
+[`--maven-image`](cli.md#build-with-a-maven-container).
 
 ---
 
@@ -167,7 +166,7 @@ details and stack frames. The prompt includes related application sources,
 relevant POMs, and any failing test sources found in the checkout. A follow-up
 to a compilation fix also includes the original build errors when available.
 
-On a local run with a class loading or initialization error, the workflow
+On a CLI run with a class loading or initialization error, the workflow
 checks the Maven dependency tree for companion version conflicts. Its POM
 repair can align an existing version or pin a transitive dependency from the
 same group as the upgrade. It uses the version shown under the upgraded
@@ -175,6 +174,10 @@ library in the Maven tree and rebuilds before asking for model edits.
 
 If the workflow asks the model for a repair, the model can edit application
 Java files and change existing dependency versions in the supplied POMs.
+In CLI builds it can also add a literal version pin under
+`dependencyManagement` for an unclassified JAR that Maven resolves as
+transitive before applying the edits. The dependency tree lookup uses the
+same Maven settings and, in container mode, the same image as the rebuild.
 Test sources are read-only. The POM check protects the requested dependency
 version and logs a rejected POM diff at DEBUG. The rebuild result feeds back
 into the graph within the configured attempt budget.

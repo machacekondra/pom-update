@@ -113,6 +113,7 @@ class Pom:
     dependencies: tuple[Declared, ...]
     managed: tuple[Declared, ...]
     modules: tuple[str, ...]
+    compiler: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -128,15 +129,15 @@ def _tag(element: ElementTree.Element) -> str:
     return element.tag.rsplit("}", 1)[-1]
 
 
-def _find(parent: ElementTree.Element, name: str) -> ElementTree.Element | None:
-    return next((child for child in parent if _tag(child) == name), None)
+def _find(parent: ElementTree.Element | None, name: str) -> ElementTree.Element | None:
+    return next((child for child in parent if _tag(child) == name), None) if parent is not None else None
 
 
 def _find_all(parent: ElementTree.Element | None, name: str) -> list[ElementTree.Element]:
     return [child for child in parent if _tag(child) == name] if parent is not None else []
 
 
-def _text(parent: ElementTree.Element, name: str) -> str:
+def _text(parent: ElementTree.Element | None, name: str) -> str:
     child = _find(parent, name)
     return (child.text or "").strip() if child is not None else ""
 
@@ -155,6 +156,19 @@ def _declared(container: ElementTree.Element | None) -> list[Declared]:
             type=_text(dependency, "type"),
         ))
     return found
+
+
+def _compiler_settings(root: ElementTree.Element) -> dict[str, str]:
+    build = _find(root, "build")
+    compiler: dict[str, str] = {}
+    for owner in (_find(build, "pluginManagement"), build):
+        for plugin in _find_all(_find(owner, "plugins"), "plugin"):
+            if _text(plugin, "artifactId") == "maven-compiler-plugin":
+                configuration = _find(plugin, "configuration")
+                for name in ("release", "target", "source"):
+                    if value := _text(configuration, name):
+                        compiler[name] = value
+    return compiler
 
 
 def parse_pom(text: str) -> Pom | None:
@@ -210,6 +224,7 @@ def parse_pom(text: str) -> Pom | None:
         properties=properties,
         dependencies=tuple(dependencies),
         managed=tuple(managed),
+        compiler=_compiler_settings(root),
         modules=tuple(
             module for module in
             ((element.text or "").strip() for element in _find_all(_find(root, "modules"), "module"))

@@ -76,6 +76,8 @@ class RepairState(TypedDict, total=False):
     # so the build mode has to be declared here or every rebuild falls back
     # to Docker -- including the ones the local CLI starts.
     buildMode: str
+    containerEngine: str
+    mavenImage: str
     mavenExecutable: str
     mavenSettings: str | None
     # Evolving case state. dockerImage and logFilePath move with each repair,

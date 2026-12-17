@@ -16,14 +16,14 @@ from ..llm.invoke import request_model
 from ..maven import classify_log, parse_maven_errors, source_file
 from ..patches import artifact_stem, store_errors
 from ..process import run
-from ..edits import apply_to_files, looks_elided, parse_edits
+from ..edits import apply_to_files, looks_elided, parse_edits, rejection_reasons
 from ..prompts import (
     PromptContext, SourceFile, api_change_lines, build_prompt, extract_class,
     repair_note, retry_prompt,
 )
 from ..spoon import extract_spoon_japicmp
 from ._alignment import repair_local_alignment
-from ._common import prepare
+from ._common import prepare, reject_model_response
 
 
 LOG = logging.getLogger("update_workflow.repairs.compilation")
@@ -188,8 +188,8 @@ def _resolver(offered: dict[str, _Failing]):
 
 
 def _edited_sources(offered: dict[str, _Failing], prompt: str,
-                    patch_folder: Path) -> tuple[dict[str, str], str | None] | None:
-    """Files the model changed and its explanation of the edits.
+                    patch_folder: Path) -> tuple[dict[str, str], str | None]:
+    """Return changed files and the model note, or an empty dict and a rejection reason.
 
     Search/replace first. A model that answers with a whole class anyway is
     still accepted when exactly one file was in play -- unless it elided the
@@ -206,33 +206,33 @@ def _edited_sources(offered: dict[str, _Failing], prompt: str,
         if not edits:
             if len(offered) != 1:
                 LOG.warning("No edits in the reply for %d files", len(offered))
-                return None
+                return {}, "The reply contained no search/replace edits for the offered files."
             only = next(iter(offered))
             whole = extract_class(response)
             if whole is None:
                 LOG.warning("No edits and no class in the reply for %s", only)
-                return None
+                return {}, f"The reply contained no search/replace edits or complete Java class for {only}."
             if looks_elided(whole):
                 # Writing this would truncate the file and the build would
                 # fail -- recorded as a repair the model could not make,
                 # when in fact we corrupted the source ourselves.
                 LOG.warning("Discarding an elided whole-file reply for %s", only)
-                return None
+                return {}, f"The replacement for {only} omitted part of the Java source."
             return {only: whole}, repair_note(response)
 
         changed, rejected = apply_to_files(sources, edits, resolve)
         if not rejected:
-            return (changed, repair_note(response)) if changed else None
+            return (changed, repair_note(response)) if changed else ({}, "The edits produced no source changes.")
         if attempt == MAX_EDIT_RETRIES:
             # Some edits applied. Keep them: a partially applied patch set
             # still has to compile, and the rebuild is what decides that.
             LOG.warning("%d of %d edits would not apply; keeping the rest",
                         len(rejected), len(edits))
-            return (changed, None) if changed else None
+            return (changed, None) if changed else ({}, rejection_reasons(rejected))
         LOG.info("Retrying: %d of %d edit(s) did not match", len(rejected), len(edits))
         prompt_so_far = retry_prompt(prompt_so_far, rejected)
         stem = f"repair_retry{attempt + 1}"
-    return None
+    return {}, "No applicable source edits were returned."
 
 
 def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
@@ -250,7 +250,7 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
     previous_category = state.get("previousFailureCategory")
     prior_attempt = max(0, int(state.get("attemptNumber", 1)) - 1)
 
-    if state.get("buildMode") == "local" and "class file for " in log_path.read_text(
+    if state.get("buildMode") in {"local", "container"} and "class file for " in log_path.read_text(
         encoding="utf-8", errors="replace",
     ):
         aligned = repair_local_alignment(state)
@@ -289,10 +289,10 @@ def repair_compilation(state: dict[str, Any]) -> dict[str, Any]:
         # prompt cannot advertise an empty list.
         api_changes=api_change_lines(all_errors) if api_result else None,
     ), explain=explain)
-    response = _edited_sources(offered, prompt, patch_folder)
-    if response is None:
-        return {"failureCategory": "ERROR_MODEL_RESPONSE", "previousFailureCategory": previous_category}
-    edited, note = response
+    edited, note = _edited_sources(offered, prompt, patch_folder)
+    if not edited:
+        return {**reject_model_response(note or "No applicable source edits were returned."),
+                "previousFailureCategory": previous_category}
 
     # Collected, not applied, until the whole reply has been processed. A
     # half-written patch set that is never built or committed is worse than

@@ -16,25 +16,27 @@ from ._common import prepare
 def repair_java_version(state: dict[str, Any]) -> dict[str, Any]:
     """Rebuild the case on a JDK that matches the class-file version."""
     prepare(state)
-    # This repair's whole mechanism is "rebuild on a different JDK", which
-    # means building in a container. Under local build mode there is nothing
-    # it can do but silently pull a Docker image the user never asked for, so
-    # say what is wrong instead.
-    if state.get("buildMode", "docker") == "local":
+    mode = state.get("buildMode", "docker")
+    if mode == "local":
         raise RuntimeError(
-            "The build needs a newer JDK than the one it ran on. Repairing "
-            "that means rebuilding in a container, which the local build "
-            "mode cannot do. Build the project on a newer JDK yourself, or "
-            "run it through the evaluation harness."
+            "The build needs a newer JDK. Use a newer host JDK or rerun "
+            "update-workflow fix with --maven-image pointing to a Maven image with that JDK."
         )
     project = Path(state["pipeline"]["clientFolder"])
     log_path = Path(state["logFilePath"])
     previous = state.get("previousFailureCategory")
-    new_branch(project, "repair_java_version_incompatibility")
+    if mode == "docker":
+        new_branch(project, "repair_java_version_incompatibility")
     match = JAVA_VERSION_RE.search(log_path.read_text(encoding="utf-8", errors="replace"))
     if not match:
         return {"failureCategory": "UNKNOWN_FAILURE", "previousFailureCategory": previous}
     mapped_java = JAVA_CLASS_VERSIONS.get(match.group(1), "Unknown version")
+    if mode == "container":
+        required = JAVA_CLASS_VERSIONS.get(match.group(1), f"class-file version {match.group(1)}")
+        raise RuntimeError(
+            f"The dependency requires {required}. Rerun with --maven-image "
+            f"pointing to a Maven image with that JDK or later (current image: {state['mavenImage']})."
+        )
     # Patch before building the image, so the workflow changes are part of the
     # snapshot that gets rebuilt and graded. Applying them afterwards measured
     # the unpatched project and then recorded the patch as if it had been used.

@@ -9,8 +9,11 @@ from update_workflow.builders import LocalBuilder, builder_for
 from update_workflow.cli.detect import DependencyBump, detect_bump
 from update_workflow.cli.main import (
     _changed_files,
+    _dry_run_report,
     _missing_llm_config,
+    _print_attempts,
     _settings_file,
+    Changes,
 )
 
 POM = """<?xml version="1.0" encoding="UTF-8"?>
@@ -114,6 +117,41 @@ def test_non_java_repairs_are_visible_to_the_cli(tmp_path):
     assert changes.modified == [Path(".github/workflows/ci.yml"), Path("pom.xml")]
 
 
+def test_dry_run_shows_model_rejection_and_provider_error_details(tmp_path, capsys):
+    patch = tmp_path / "patch1"
+    prompts = patch / "prompts"
+    responses = patch / "responses"
+    prompts.mkdir(parents=True)
+    responses.mkdir()
+    (prompts / "test_repair_prompt.txt").write_text("Repair prompt")
+    (responses / "test_repair_model_response.txt").write_text("Proposed test edit")
+    _print_attempts([
+        {"index": 1, "failureCategory": "ERROR_MODEL_RESPONSE", "outputFolder": str(patch),
+         "error": "Model reply rejected: test file was outside the editable set."},
+        {"index": 2, "failureCategory": "REPAIR_ERROR",
+         "error": "LLM call failed (1):\nProvider rejected the selected model."},
+    ], tmp_path)
+    output = capsys.readouterr().out
+    assert "test file was outside the editable set" in output
+    assert "Proposed test edit" in output
+    assert "Provider rejected the selected model." in output
+
+
+def test_dry_run_keeps_nested_maven_cause_after_short_excerpt(tmp_path, capsys):
+    log = tmp_path / "maven.log"
+    log.write_text(
+        "".join(f"[ERROR] Earlier diagnostic {index}\n" for index in range(12))
+        + "Caused by: org.mockito.exceptions.base.MockitoException:\n"
+        + "Could not initialize the mock maker\n"
+        + "Caused by: java.lang.IllegalArgumentException: Unsupported Java version\n"
+    )
+    _dry_run_report({"logFilePath": str(log)}, tmp_path, tmp_path, Changes([], []), False)
+    report = capsys.readouterr().out
+    assert "Nested exception details" in report
+    assert "Could not initialize the mock maker" in report
+    assert "Unsupported Java version" in report
+
+
 def test_repair_scratch_files_are_not_part_of_the_patch(tmp_path):
     project, sandbox = tmp_path / "p", tmp_path / "s"
     project.mkdir()
@@ -171,6 +209,95 @@ class TestCustomSettings:
 
     def test_unset_is_none(self):
         assert _settings_file(None) is None
+
+
+@pytest.mark.parametrize("engine", ["podman", "docker"])
+def test_container_image_reaches_initial_build_repair_and_recheck(repo, monkeypatch, capsys, engine):
+    from update_workflow.cli import main as cli
+
+    pom = repo / "pom.xml"
+    original = (POM % "3.17.0").replace(
+        "<dependencies>",
+        "<properties><maven.compiler.source>11</maven.compiler.source></properties><dependencies>",
+    )
+    pom.write_text(original)
+    settings = repo / "custom settings.xml"
+    settings.write_text("<settings/>")
+    image = "docker.io/library/maven:3.9.11-eclipse-temurin-17"
+    monkeypatch.setenv("LLM", "anthropic/claude-sonnet-5")
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cli.Path, "home", lambda: repo.parent)
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        output = (
+            "[ERROR] warnings found and -Werror specified\n"
+            "[WARNING] system modules path not set in conjunction with -source 11\n"
+            if len(commands) == 1 else "[INFO] BUILD SUCCESS\n"
+        )
+        return subprocess.CompletedProcess(command, int(len(commands) == 1), output, "")
+
+    def fake_jars(bump, destination, settings, *, container, project):
+        assert container.engine == engine
+        assert container.image == image
+        assert project.parent == destination
+
+    monkeypatch.setattr("update_workflow.builders.run", fake_run)
+    monkeypatch.setattr(cli, "resolve_jars", fake_jars)
+    assert cli.main([
+        "fix", "-C", str(repo), "--container-engine", engine, "--maven-image", image,
+        "--settings", str(settings), "--dry-run",
+    ]) == 0
+    assert len(commands) == 2
+    for command in commands:
+        assert command[:3] == [engine, "run", "--rm"]
+        assert f"{settings.resolve()}:/tmp/update-workflow-settings.xml:ro" in command
+        assert command[command.index(image) + 1:] == [
+            "mvn", "--settings", "/tmp/update-workflow-settings.xml",
+            "-Dmaven.repo.local=/maven-cache/repository",
+            "test", "-Dcheckstyle.skip=true", "-Dpmd.skip=true", "-B",
+        ]
+    report = capsys.readouterr().out
+    assert "Maven verification passed." in report
+    assert f"{engine} run --rm" in report
+    assert str(repo.resolve()) + ":/project" in report
+    assert pom.read_text() == original
+
+
+@pytest.mark.parametrize(("runtime", "exit_code"), [("11.0.29", 0), ("26.0.1", 2)])
+def test_default_build_confirms_the_detected_jdk(repo, monkeypatch, capsys, runtime, exit_code):
+    from update_workflow.cli import main as cli
+
+    project_pom = (POM % "3.17.0").replace(
+        "<dependencies>",
+        "<properties><maven.compiler.release>11</maven.compiler.release></properties><dependencies>",
+    )
+    (repo / "pom.xml").write_text(project_pom)
+    monkeypatch.setenv("LLM", "anthropic/claude-sonnet-5")
+    monkeypatch.delenv("MAVEN_SETTINGS", raising=False)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cli.Path, "home", lambda: repo.parent)
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        output = f"Java version: {runtime}, vendor: Eclipse Adoptium\n" if len(commands) == 1 else "BUILD SUCCESS\n"
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr("update_workflow.builders.run", fake_run)
+    assert cli.main(["fix", "-C", str(repo), "--dry-run"]) == exit_code
+    assert commands[0][-1] == "--version"
+    assert all("docker.io/library/maven:3.9.11-eclipse-temurin-11" in command for command in commands)
+    assert all(command[0] == "podman" for command in commands)
+    output = capsys.readouterr()
+    assert "Selected Java 11 from pom.xml" in output.out
+    if exit_code == 0:
+        assert len(commands) == 2
+        assert "test" in commands[1]
+    else:
+        assert len(commands) == 1
+        assert "reported Java 26; expected Java 11" in output.err
 
 
 class TestPreflight:
@@ -237,7 +364,7 @@ class TestStagingTheJarsForTheApiDiff:
 
             monkeypatch.setattr(cli, "detect_bump", lambda *a, **k: bump)
             monkeypatch.setattr(cli, "resolve_jars", fake_resolve)
-            args = cli._parser().parse_args(["fix", "-C", str(project)])
+            args = cli._parser().parse_args(["fix", "-C", str(project), "--local-maven"])
             seen["exit"] = cli._run_fix(args)
             return seen
 

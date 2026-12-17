@@ -16,3 +16,8 @@ def prepare(state: dict[str, Any]) -> None:
         Path(state["pipeline"]["clientFolder"]),
         start_from_original=state.get("attemptNumber", 1) == 1,
     )
+
+
+def reject_model_response(reason: str) -> dict[str, str]:
+    return {"failureCategory": "ERROR_MODEL_RESPONSE",
+            "lastError": f"Model reply rejected: {reason}"}

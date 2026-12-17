@@ -101,7 +101,8 @@ declared here**, so adding a field to the state means adding it to the schema.
 
 | Key | Type | Notes |
 | --- | --- | --- |
-| `buildMode` | `str` | `"docker"` (default) or `"local"` |
+| `buildMode` | `str` | `"docker"` (batch default), `"container"` (CLI default), or `"local"` (`--local-maven`) |
+| `containerEngine`, `mavenImage` | `str` | Container-mode engine and Maven/JDK image |
 | `mavenExecutable` | `str` | Local builds only; defaults to `mvn` |
 | `mavenSettings` | `str \| None` | Path to a `settings.xml` |
 

@@ -186,6 +186,14 @@ def apply_to_files(sources: dict[str, str], edits: list[Edit],
     return changed, rejected
 
 
+def rejection_reasons(rejected: list[Rejected]) -> str:
+    """Summarize rejected edits for the attempt report."""
+    return "\n".join(
+        f"The edit to {failure.edit.path or 'the source file'} could not apply because {failure.reason}."
+        for failure in rejected
+    )
+
+
 def describe(rejected: list[Rejected]) -> str:
     """The rejections, phrased for the model that produced them."""
     parts = []

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
+from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -88,22 +89,53 @@ def _companion_conflicts(tree: str, upgraded: tuple[str, str, str]) -> dict[tupl
 
 
 def maven_companion_conflicts(project: Path, upgraded: tuple[str, str, str], *,
-                              maven: str, settings: str | None) -> dict[tuple[str, str], tuple[str, str]]:
+                              maven: str, settings: str | None,
+                              run_maven: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+                              ) -> dict[tuple[str, str], tuple[str, str]]:
     """Read Maven's selected versions for direct dependencies of the upgraded library."""
-    command = [
-        maven, *maven_settings_args(settings), "-B", "-Dstyle.color=never",
+    tree = maven_dependency_tree(project, maven=maven, settings=settings, run_maven=run_maven)
+    return _companion_conflicts(tree, upgraded) if tree is not None else {}
+
+
+def maven_dependency_tree(project: Path, *, maven: str, settings: str | None,
+                          run_maven: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+                          pom: str | None = None) -> str | None:
+    """Read Maven's dependency tree before applying source or POM edits."""
+    arguments = [
+        *(["--file", pom] if pom else []),
+        "-B", "-Dstyle.color=never",
         "org.apache.maven.plugins:maven-dependency-plugin:3.11.0:tree",
         "-Dverbose",
     ]
+    timeout = min(60, command_timeout())
     try:
-        process = run(command, cwd=project, check=False, timeout=min(60, command_timeout()))
-    except (OSError, subprocess.TimeoutExpired) as error:
+        if run_maven is None:
+            process = run([maven, *maven_settings_args(settings), *arguments],
+                          cwd=project, check=False, timeout=timeout)
+        else:
+            process = run_maven(project, arguments, timeout=timeout)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         LOG.debug("Could not read the Maven dependency tree: %s", error)
-        return {}
+        return None
     if process.returncode:
         LOG.debug("Maven dependency tree failed: %s", (process.stdout + process.stderr)[-2000:])
-        return {}
-    return _companion_conflicts(process.stdout, upgraded)
+        return None
+    return ANSI_ESCAPE_RE.sub("", process.stdout)
+
+
+def resolved_transitive_jars(tree: str) -> set[tuple[str, str]]:
+    """Selected unclassified JARs present only as transitive dependencies."""
+    direct, transitive = set(), set()
+    for line in tree.splitlines():
+        match = DEPENDENCY_TREE_ENTRY.match(line)
+        if not match:
+            continue
+        indent, entry = match.groups()
+        parts = entry.split(":")
+        if len(parts) != 5 or parts[2] != "jar" or entry.startswith("(") or " - " in entry:
+            continue
+        (transitive if indent else direct).add((parts[0], parts[1]))
+    return transitive - direct
 
 
 def classify_log(log_path: str | Path) -> str:
@@ -130,6 +162,20 @@ def maven_error_lines(log_path: Path) -> list[str]:
             if line:
                 lines.setdefault(line, None)
     return list(lines)
+
+
+def maven_exception_details(lines: list[str]) -> list[str]:
+    """Collect nested exception causes and their continuation messages."""
+    details: list[str] = []
+    for index, line in enumerate(lines):
+        if line.startswith("Caused by:"):
+            details.append(line)
+            if line.endswith(":"):
+                for continuation in lines[index + 1:index + 4]:
+                    if continuation.startswith(("at ", "Caused by:", "...", "Tests run:", "Suppressed:")):
+                        break
+                    details.append(continuation)
+    return list(dict.fromkeys(details))
 
 
 def log_compilation_errors(log_path: str | Path) -> None:
