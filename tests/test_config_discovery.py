@@ -64,7 +64,7 @@ def test_no_env_file_anywhere_is_not_an_error(tmp_path, unset_llm, monkeypatch):
 
 
 def test_the_checkout_env_is_the_fallback(tmp_path, unset_llm, monkeypatch):
-    """A benchmark run has no .env beside the case; the repo's one applies."""
+    """A project with no .env of its own falls back to the checkout's."""
     checkout = tmp_path / "repo"
     checkout.mkdir()
     (checkout / ".env").write_text("LLM=openrouter/anthropic/claude-sonnet-5\n", encoding="utf-8")

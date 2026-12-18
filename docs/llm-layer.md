@@ -64,12 +64,12 @@ models omit temperature, and `o*` models use high reasoning effort. The
 The adapter records normalized input/output token counts and the per-call
 `response_cost` reported by LiteLLM in `costs_<model>.json`. It does not
 estimate prices or maintain a project price table. If LiteLLM cannot report a
-cost for a model, the token counts remain available and the evaluation report
-shows the run as unpriced.
+cost for a model, the token counts remain available and the run is recorded
+as unpriced.
 
 Each entry includes the prompt file path. The read-modify-write is protected by
-an exclusive `flock`, so parallel benchmark workers do not overwrite each
-other's usage records.
+an exclusive `flock`, so concurrent runs sharing a working directory do not
+overwrite each other's usage records.
 
 Accounting never destroys what it is accounting for. Recording happens *after*
 the provider has answered and billed, so a cost file that cannot be written or

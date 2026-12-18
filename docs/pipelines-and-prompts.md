@@ -6,8 +6,9 @@ There used to be nine, selected by a `PIPELINE` environment variable:
 `BASELINE`, plus flags for chain-of-thought, quoting the failing line, and
 including an API diff, plus a differently-phrased `FIX_YOU`. They were there
 to answer "which prompt works best". That question was never answered — no
-benchmark data was ever produced — and it belongs to the evaluation harness
-rather than to the tool. The three wording experiments were deleted. The API
+comparative data was ever produced — and carrying nine untested variants in
+the tool was the cost of not answering it. The three wording experiments were
+deleted. The API
 diff was never really a prompt variant at all: it is a capability, and it is
 now used whenever the analysis can be produced.
 
@@ -233,7 +234,7 @@ be diagnosed after the fact.
 
 ## Changing the prompt
 
-It is a single function. Change it, then measure the change with
-[the evaluation harness](../evaluation/README.md) — that is what it is for.
-Note that any numbers produced before the `extract_class` fix above are not
-evidence of anything.
+It is a single function. Change it, then show the change helps on real
+projects rather than asserting it: `prompts/<File>_prompt.txt` and
+`responses/<File>_model_response.txt` in each patch folder are what a
+before/after comparison reads.

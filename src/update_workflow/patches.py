@@ -17,9 +17,9 @@ def artifact_stem(file_path: str | Path) -> str:
 
     Everything in a patch folder used to be keyed on the base name, so two
     classes called `Client.java` in different packages overwrote each other's
-    prompt, diff and stored errors -- and the prefix/postfix error counts the
-    benchmark reports were computed from whichever one happened to be written
-    last. Keying on the whole path fixes the collision.
+    prompt, diff and stored errors -- and the prefix/postfix error counts
+    were computed from whichever one happened to be written last. Keying on
+    the whole path fixes the collision.
 
         /project/src/main/java/demo/Client.java
           -> project_src_main_java_demo_Client.java

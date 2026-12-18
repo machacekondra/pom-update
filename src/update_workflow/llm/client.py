@@ -204,11 +204,11 @@ def _keep_damaged(path: str, content: str) -> None:
 
 def update_costs(resolver: "LLMResolver", model_name: str | None,
                  new_cost_data: dict[str, Any]) -> None:
-    """Merge one call's usage under a lock shared by parallel benchmark workers.
+    """Merge one call's usage under a lock shared by every concurrent writer.
 
-    Re-read inside the lock so concurrent workers do not overwrite each
-    other's updates. Flush before releasing it so the next worker sees the
-    completed write.
+    Re-read inside the lock so concurrent runs do not overwrite each other's
+    updates. Flush before releasing it so the next writer sees the completed
+    write.
     """
     # Append mode creates an empty file without truncating one being written.
     with open(resolver.file_path, "a+", encoding="utf-8") as cost_file:

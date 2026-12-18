@@ -200,8 +200,8 @@ def _run_fix(args: argparse.Namespace) -> int:
     try:
         # The repair edits sources in place and uses Git for its own
         # bookkeeping -- branches and commits. That is fine against a
-        # disposable benchmark checkout; against somebody's working
-        # repository it is not. So everything happens on a copy, and the
+        # disposable checkout; against somebody's working repository it
+        # is not. So everything happens on a copy, and the
         # user's tree is only touched once they have approved the diff.
         sandbox = workspace / "project"
         shutil.copytree(project, sandbox,

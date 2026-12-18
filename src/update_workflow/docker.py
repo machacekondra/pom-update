@@ -16,10 +16,10 @@ LOG = logging.getLogger(__name__)
 def java_base_image(java_version: str) -> str:
     """Base image to rebuild on when the JDK is too old for the dependency.
 
-    There is no default. This used to be hardcoded to the BUMP benchmark's
-    `ghcr.io/chains-project/breaking-updates` images, which meant a developer
-    repairing their own project had a research group's container pulled onto
-    their machine. Point `JAVA_BASE_IMAGE` at an image with a JDK new enough
+    There is no default. This used to be hardcoded to a particular research
+    group's images, which meant a developer repairing their own project had
+    somebody else's container pulled onto their machine without asking.
+    Point `JAVA_BASE_IMAGE` at an image with a JDK new enough
     for the dependency; `JAVA_BASE_IMAGE_JAVA_17` overrides it for the
     specific case of needing exactly Java 17.
     """
@@ -40,9 +40,8 @@ def java_base_image(java_version: str) -> str:
 #: Marks every image this workflow commits, so a run can find its own
 #: leftovers. Each rebuild in Docker mode commits a new image on top of the
 #: last; nothing used to remove any of them, and because each is a child
-#: layer of the one before, even the reproduction image the batch runner
-#: *does* try to delete failed with "image has dependent child images". A
-#: long benchmark leaked the whole chain.
+#: layer of the one before, even deleting the base image failed with "image
+#: has dependent child images". A long run leaked the whole chain.
 CASE_LABEL = "io.github.update-workflow.case"
 
 
@@ -58,8 +57,8 @@ def case_label(case: str) -> str:
 def case_id(project: Path) -> str:
     """The case an image belongs to: the directory holding the checkout.
 
-    BUMP keeps one directory per breaking commit, so this separates
-    concurrent workers from each other's images.
+    One directory per case, so concurrent runs are separated from each
+    other's images.
     """
     return project.resolve().parent.name
 
@@ -122,9 +121,9 @@ def commit_project_to_image(image: str, project: Path) -> str:
 
 def create_java_version_image(project: Path, java_version: str) -> str:
     project_name = project.resolve().name
-    # Scope the tag to the enclosing directory, not just the project. A batch
-    # of cases can hold many checkouts of one upstream project, and a
-    # project-only tag let concurrent workers overwrite each other's images.
+    # Scope the tag to the enclosing directory, not just the project. One
+    # machine can hold many checkouts of the same upstream project, and a
+    # project-only tag let concurrent runs overwrite each other's images.
     case = case_id(project)
     base_image = java_base_image(java_version)
     tag_suffix = "java-17" if java_version == "Java 17" else "base"

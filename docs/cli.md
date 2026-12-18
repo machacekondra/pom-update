@@ -1,9 +1,9 @@
 # Local CLI — `update-workflow fix`
 
 `src/update_workflow/cli/` — the front end a developer uses on their own
-checkout after a dependency bump broke the build. Same graph as the benchmark,
-different preparation and a different ending: nothing is written to the user's
-sources until they have seen the diff and said yes.
+checkout after a dependency bump broke the build. It prepares the project,
+drives the [repair graph](workflow-graph.md), and ends by asking: nothing is
+written to the user's sources until they have seen the diff and said yes.
 
 ```bash
 cd my-project
@@ -104,8 +104,8 @@ Spoon/japicmp helper still uses the host Java installation.
 
 The repair edits sources in place and uses Git for its own bookkeeping —
 `git init` if needed, branches, commits (see [repairs](repairs.md)). That is
-fine against a disposable benchmark checkout; against somebody's working
-repository it is not. So everything happens on a copy, and the user's tree is
+fine against a disposable checkout; against somebody's working repository it
+is not. So everything happens on a copy, and the user's tree is
 touched only once they have approved the diff.
 
 ## Bump detection

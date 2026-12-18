@@ -45,8 +45,8 @@ asking the model to edit source code.
    raise, which `_guarded` turned into the terminal `REPAIR_ERROR` and threw
    away the rest of the failing set with it.
 3. **Snapshot.** `patches.store_errors(patch_folder, "prefix", errors)` writes
-   `files/prefix_Files.txt` and `errors/prefix/<file>.txt`. The batch runner
-   diffs these against the postfix snapshot to score the attempt.
+   `files/prefix_Files.txt` and `errors/prefix/<file>.txt`. Diffed against the
+   postfix snapshot, these say which errors an attempt fixed, left, or added.
 4. **Offer the whole failing set to the model, in one call.**
    - `_failing_files` resolves each source via `maven.source_file`, which
      strips a container path prefix and falls back to matching the last three
@@ -122,8 +122,8 @@ separators flattened to underscores, so
 
 Artifacts used to be keyed on the **base name**, which meant two classes
 called `Client.java` in different packages overwrote each other's prompt,
-diff and stored errors — and the prefix/postfix error counts the benchmark
-reports were then computed from whichever one happened to be written last.
+diff and stored errors — and the prefix/postfix error counts were then
+computed from whichever one happened to be written last.
 Paths longer than 180 characters keep their tail and gain a short digest
 prefix, which stays within the filesystem's name limit without
 reintroducing the collision.
@@ -153,17 +153,19 @@ JDK the build uses.
    measured the unpatched project and then recorded the patch as if it had been
    used.
 4. Build a new image with `docker.create_java_version_image`: base is
-   `ghcr.io/chains-project/breaking-updates:base-image`, or its `-java-17`
-   variant when the mapped version is Java 17. The tag is
-   `<case-id>-<project-name>:<suffix>` — scoped to the *case*, not just the
-   project, because BUMP carries many breaking commits per upstream project and
-   a project-only tag let concurrent workers overwrite each other's images.
+   `JAVA_BASE_IMAGE`, or `JAVA_BASE_IMAGE_JAVA_17` when the mapped version is
+   Java 17. There is no default — with neither set the repair says so rather
+   than pulling somebody else's image. The tag is
+   `<case-id>-<project-name>:<suffix>` — scoped to the enclosing directory,
+   not just the project, because one machine can hold several checkouts of
+   the same project and a project-only tag let concurrent runs overwrite
+   each other's images.
 5. Rebuild into `<patch folder>/output.log`, commit, return the new category
    plus the new image and log path.
 
-The batch runner handles this repair with a Docker reproduction image. The
-CLI records the JDK mismatch in the attempt report. Rerun the CLI on a newer
-host JDK or choose a suitable image with
+This path only runs in `docker` build mode. The CLI records the JDK mismatch
+in the attempt report instead; rerun it on a newer host JDK or choose a
+suitable image with
 [`--maven-image`](cli.md#build-with-a-maven-container).
 
 ---
@@ -246,6 +248,5 @@ adds the two literal language and country flags. Both forms set
 the same case. The POM retains its existing Surefire configuration. The CLI
 prints the locale and the options to reproduce the run.
 
-The benchmark accepts cases that start with a compilation or test failure.
 The CLI classifies the initial local build and can start in any supported
 category.

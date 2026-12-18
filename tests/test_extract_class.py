@@ -4,8 +4,7 @@ This used to choose by position -- the first fenced block, or the last one
 under `buggy_line and api_diff` -- which says nothing about where the class
 actually is. The chain-of-thought prompts ask for a plan before the patch, so
 a plan that quoted a line put a snippet first and the snippet was written over
-the source. The resulting compile error was then scored against the prompting
-strategy, which is the one thing the benchmark must not get wrong.
+the source -- a repair that reported a compile error it had caused itself.
 """
 
 from __future__ import annotations

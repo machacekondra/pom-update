@@ -3,8 +3,8 @@
 The real nodes need Docker and an LLM; these replace them to exercise the
 graph's own behaviour -- looping, error capture and the attempt limit.
 
-Resuming a case from a checkpoint belongs to the batch harness rather than
-the package, so it is covered in evaluation/tests/test_case_runner.py.
+Resuming from a checkpoint is not covered: `build_graph` only forwards the
+checkpointer it is handed, and choosing one is the caller's job.
 """
 
 from update_workflow import graph as graph_module

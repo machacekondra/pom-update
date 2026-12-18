@@ -2,9 +2,9 @@
 
 Each rebuild in Docker mode commits a new image on top of the last. Nothing
 removed any of them, and because every one is a child layer of the one
-before, the reproduction image the batch runner *does* delete had dependent
-children and the delete degraded to a warning -- so a long run leaked the
-whole chain, not just the intermediates.
+before, even the base image *we* do delete had dependent children and the
+delete degraded to a warning -- so a long run leaked the whole chain, not
+just the intermediates.
 """
 
 import subprocess

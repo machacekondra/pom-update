@@ -30,9 +30,9 @@ CHECKOUT_ROOT = _checkout_root()
 def working_directory() -> Path:
     """Where this package's child processes should run.
 
-    In a checkout that is the repository root, which is where the evaluation
-    harness expects the LLM cost files and where the helper jar is built. For
-    an installed package it is wherever the user invoked the tool.
+    In a checkout that is the repository root, where the helper jar is built
+    and where the LLM cost files accumulate. For an installed package it is
+    wherever the user invoked the tool.
     """
     return CHECKOUT_ROOT or Path.cwd()
 
@@ -76,8 +76,8 @@ def load_config(start: str | Path | None = None) -> None:
 def command_timeout() -> int:
     """Wall-clock ceiling for any child process, in seconds.
 
-    Without one, a wedged Maven build, Docker pull, or LLM call blocks its
-    batch worker indefinitely.
+    Without one, a wedged Maven build, Docker pull, or LLM call blocks the
+    run indefinitely.
     """
     return int(os.getenv("COMMAND_TIMEOUT", "3600"))
 

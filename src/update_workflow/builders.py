@@ -1,9 +1,9 @@
 """How a project gets built and where its Maven log comes from.
 
-The benchmark runs each case inside a prebuilt Docker image, so a build means
-"copy the patched sources into the image, commit it, run a container". A
-developer running the CLI can use host Maven or mount the sandbox into a
-Maven image with Podman or Docker.
+A case pinned to a prebuilt Docker image builds by copying the patched
+sources into the image, committing it, and running a container. The CLI
+instead uses host Maven, or mounts the sandbox into a Maven image with
+Podman or Docker.
 
 Both are the same step as far as the repair logic is concerned: apply the
 patch, build, hand back a log. This is that seam.
@@ -52,7 +52,7 @@ class Builder(Protocol):
 
 @dataclass(frozen=True)
 class DockerBuilder:
-    """Build inside the benchmark's reproduction image."""
+    """Build inside a prebuilt image carrying the project and its state."""
 
     image: str
     test_locale: str | None = None

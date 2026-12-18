@@ -3,9 +3,9 @@
 One prompt. There used to be nine, switched by a `PIPELINE` environment
 variable: three prompt-wording experiments (chain-of-thought, quoting the
 failing line, and an alternative phrasing) crossed with whether to include
-the API diff. The wording experiments were never measured -- no benchmark
-data was ever produced -- and they belong to the question "which prompt is
-best", not to the tool. The API diff was never a prompt variant at all: it is
+the API diff. The wording experiments were never measured -- no comparative
+data was ever produced -- so nine variants were carried for a question nobody
+answered. The API diff was never a prompt variant at all: it is
 a capability, used here whenever the analysis can be produced.
 """
 

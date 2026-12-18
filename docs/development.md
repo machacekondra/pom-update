@@ -13,8 +13,8 @@ mvn package                     # target/SpoonJapicmpHelper.jar
 Requirements: Python 3.11+, Java 21+ and Maven (for the helper), Git and
 Docker CLIs with daemon access, an API key for the chosen provider.
 
-Only the API-diff pipelines need the helper jar at runtime, and only the batch
-runner and the Java-version repair need Docker. A baseline
+Only the API-diff pipelines need the helper jar at runtime, and only the
+Java-version repair needs Docker specifically. A baseline
 `update-workflow fix` needs neither.
 
 Entry points (`pyproject.toml`):
@@ -39,12 +39,10 @@ The suite covers the parts that run without Docker or a real LLM:
 | File | Covers |
 | --- | --- |
 | `test_classify.py` | Each failure pattern, pattern precedence (`JAVA_VERSION_FAILURE` beats `BUILD_SUCCESS`), undecodable log bytes |
-| `test_maven_errors.py` | Error grouping by file, the `store_errors` → batch-reader round trip, same-named classes in different packages, artifact-name length |
+| `test_maven_errors.py` | Error grouping by file, the `store_errors` → reader round trip, same-named classes in different packages, artifact-name length |
 | `test_graph_routing.py` | The routing predicates in isolation: every repairable category has a node, unimplemented ones record once and do not spin, terminal categories and the attempt limit stop the loop, `maxAttempts=0` |
-| `test_graph_execution.py` | The compiled graph with stubbed repairs: a crash is recorded and earlier attempts survive, success stops immediately, exhaustion, checkpoint reuse |
+| `test_graph_execution.py` | The compiled graph with stubbed repairs: a crash is recorded and earlier attempts survive, success stops immediately, exhaustion |
 | `test_repairs.py` | `repair_compilation` with the model and the build stubbed and everything else real: patch applied and rebuilt, prompt contents, no code block, unchanged patch, empty log, artifacts written, same-named classes, the Git branch and the recoverable original, no half-applied patch when one file aborts; the whole failing set in one call, edits routed to the file each names, a path that was not offered refused, a whole-class reply refused as ambiguous when several files are in play, the caller map reaching the prompt with project-relative paths and capped, a helper with no caller map at all; plus the Java-version repair refusing local build mode |
-| `test_batch_results.py` | What reaches the results file: verdicts recorded, infrastructure failures parked as incomplete and retried, a late error discarding the case, and the `select_cases` rules |
-| `test_report.py` | Repaired/unrepaired counts, summed error metrics, incomplete reported separately, unpriced runs, multi-model discovery |
 | `test_prompts.py` | What reaches the model: no API section without API data, no empty promise of one, API-line de-duplication, the whole failing set in one prompt with each file's errors attributed to it, and the caller map with its compatibility constraint |
 | `test_cli.py` | Bump detection end to end (uncommitted, committed, none, several), changed-file collection |
 | `test_detect.py` | Version resolution: properties, dependencyManagement, imported BOMs, remote parents, multi-module, one property moving several artifacts, and what must *not* count (plugin dependencies, unused managed entries) |
@@ -55,12 +53,10 @@ The suite covers the parts that run without Docker or a real LLM:
 | `test_werror.py` | The POM rewrite: every occurrence relaxed, comments and the default namespace preserved, no backup file, an unparseable POM survived |
 
 **Not covered:** the Java-version and Werror repairs, Docker handling, live
-LiteLLM provider calls, and the Java helper's analysis. Changes there need manual
-verification — the single-case script is the cheapest route:
-
-```bash
-./evaluation/run-bump-case.sh <40-char-commit>.json
-```
+LiteLLM provider calls, and the Java helper's analysis. Changes there need
+manual verification: run `update-workflow fix` against a small project you
+have deliberately broken with a dependency bump, and read the patch folder it
+leaves behind.
 
 ## Extending
 
@@ -106,14 +102,13 @@ standard credentials or endpoint settings to the environment. See
 
 - **Shell out through `process.run`.** It is the single place the package calls
   `subprocess.run`, and the only way `COMMAND_TIMEOUT` is applied
-  consistently. `evaluation/batch.py` is the exception: it has its own
-  `_command`, which reads `COMMAND_TIMEOUT` from the environment directly.
-- **Everything in the state must be JSON-serialisable.** It is checkpointed to
-  SQLite and shipped through a temp file to a subprocess. Derive objects from
-  the state (as `builder_for` does) instead of storing them.
+  consistently.
+- **Everything in the state must be JSON-serialisable.** A caller may hand
+  `build_graph` a checkpointer that writes the state to SQLite. Derive objects
+  from the state (as `builder_for` does) instead of storing them.
 - **Declare state keys in `RepairState`.** LangGraph silently drops the rest.
-- **Keep stdout clean in child processes.** The graph, the LLM client and the
-  Java helper all have callers parsing their stdout. Log to stderr.
+- **Keep stdout clean in child processes.** The LLM client and the Java
+  helper both have callers parsing their stdout. Log to stderr.
 - **Modules are small and single-purpose.** Classification lives in
   `maven.py`, Git in `git.py`, Docker in `docker.py`; a repair composes them
   rather than reimplementing them.
@@ -138,6 +133,4 @@ src/update_workflow/
 
 java/src/main/java/       Spoon/japicmp helper
 tests/                    pytest suite for the package
-evaluation/               the benchmark harness -- not installed, not
-                          importable from the package; see its README
 ```

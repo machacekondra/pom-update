@@ -32,8 +32,8 @@ def test_same_named_classes_do_not_share_an_error_file(tmp_path):
     """Two Client.java in different packages used to overwrite each other.
 
     The survivor's error list was then counted for both files, so the
-    fixed/unfixed/new metrics the benchmark reports were wrong for any
-    project with a duplicated class name.
+    fixed/unfixed/new error counts were wrong for any project with a
+    duplicated class name.
     """
     patch_folder = tmp_path / "patch1"
     errors = {

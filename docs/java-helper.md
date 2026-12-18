@@ -52,9 +52,8 @@ run with `cwd` = repository root, request JSON on stdin.
 ```
 
 The jar paths are derived by convention: both jars must sit **beside** the
-project directory, named `<artifactId>-<version>.jar`. The batch runner copies
-them out of the reproduction images; the CLI stages them there from the local
-Maven repository (`cli/jars.py`).
+project directory, named `<artifactId>-<version>.jar`. The CLI stages them
+there from the local Maven repository (`cli/jars.py`).
 
 All four string fields are required and must be non-blank; `errors` must be an
 object. Anything else raises `IllegalArgumentException`.

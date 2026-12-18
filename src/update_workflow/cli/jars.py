@@ -1,8 +1,7 @@
 """Locate both versions of the bumped dependency as local jar files.
 
-The API-diff prompt needs the old and the new jar side by side. The benchmark
-pulls them out of its reproduction images; locally they are either already in
-~/.m2 or one `mvn dependency:get` away.
+The API-diff prompt needs the old and the new jar side by side. Both are
+either already in ~/.m2 or one `mvn dependency:get` away.
 """
 
 from __future__ import annotations

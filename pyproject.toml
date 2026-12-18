@@ -21,18 +21,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-# The benchmark harness in evaluation/ is not part of the distribution; this
-# is only what it needs on top of the package, for a checkout that runs it.
-evaluation = ["langgraph-checkpoint-sqlite>=2.0,<4.0"]
 
 [project.scripts]
 update-workflow = "update_workflow.cli.main:main"
 
-# Only src/ is packaged. evaluation/ stays in the repository and out of the
-# wheel: it is how the repair is measured, not part of what ships.
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "evaluation/tests"]
-pythonpath = ["src", "."]
+testpaths = ["tests"]
+pythonpath = ["src"]

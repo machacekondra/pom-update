@@ -1,7 +1,7 @@
 """Work out which dependency was bumped, from the repository itself.
 
 A developer hits this after a bump broke their build, so the information is
-already in the working tree or the last commit -- no benchmark record needed.
+already in the working tree or the last commit -- nothing else to consult.
 
 Versions are rarely written literally. Real POMs keep them in `<properties>`,
 inherit them from a parent, or let a BOM manage them, so reading `<version>`

@@ -1,7 +1,7 @@
 """The compilation repair itself, with the model and the build stubbed out.
 
-This is the path every benchmark number comes from, and it was the one part
-of the package with no coverage at all: the graph tests stub the repairs out
+This is the path that does the actual work, and it was the one part of the
+package with no coverage at all: the graph tests stub the repairs out
 entirely, so they prove routing works and say nothing about whether a repair
 does what it claims.
 
@@ -188,7 +188,7 @@ def test_artifacts_are_written_for_inspection(case, stub):
     assert (patch_folder / "responses" / f"{stem}_response.txt").is_file()
     assert (patch_folder / "original" / stem).read_text(encoding="utf-8") == SOURCE
     assert "renamedMethod" in (patch_folder / "updated" / stem).read_text(encoding="utf-8")
-    # Both snapshots are needed for the benchmark's error metrics.
+    # Both snapshots are needed to tell which errors the attempt changed.
     assert (patch_folder / "files" / "prefix_Files.txt").is_file()
     assert (patch_folder / "files" / "postfix_Files.txt").is_file()
 

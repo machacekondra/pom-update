@@ -5,10 +5,9 @@ function, so the compiled graph is an honest picture of what runs. A small
 Java helper is invoked only for the Spoon/japicmp analysis behind API-diff
 prompts.
 
-`build_graph` takes an optional checkpointer but does not choose one. Running
-a case as its own process, resuming it from a checkpoint and reporting the
-result over a stdout protocol are all things a batch harness needs and a
-developer repairing one project does not, so they live with the harness.
+`build_graph` takes an optional checkpointer but does not choose one: whether
+a run is worth resuming is the caller's decision, not the graph's. The CLI
+passes none, because it repairs one project against a sandbox it discards.
 """
 
 from __future__ import annotations
@@ -137,9 +136,9 @@ def _attempt_input(state: RepairState) -> AttemptInput:
 def _guarded(name: str, repair: Callable[[RepairState], dict[str, Any]]):
     """Turn a crash into a terminal category instead of losing the case.
 
-    Without this, an exception escapes invoke(), kills the subprocess, and the
-    batch runner discards every attempt the case had already completed --
-    results are only written once the graph returns.
+    Without this, an exception escapes invoke() and every attempt the case
+    had already completed is lost -- results are only readable once the
+    graph returns.
     """
 
     def node(state: RepairState) -> dict[str, Any]:

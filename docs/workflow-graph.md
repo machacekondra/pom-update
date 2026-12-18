@@ -48,8 +48,8 @@ graph TD;
 Dotted arrows show conditional routes. See [routing rules](#routing-rules)
 for the conditions that select each path.
 
-`build_graph(checkpointer=None)` compiles and returns this. Both front ends
-call it; only the batch path passes a checkpointer.
+`build_graph(checkpointer=None)` compiles and returns this. The CLI calls it
+without a checkpointer.
 
 ### Generate the diagram
 
@@ -94,14 +94,14 @@ declared here**, so adding a field to the state means adding it to the schema.
 | Key | Type | Notes |
 | --- | --- | --- |
 | `pipeline` | `dict` | Per-case paths and dependency coordinates (see below) |
-| `breakingUpdate` | `dict` | The BUMP record, or a synthetic one for the CLI |
+| `breakingUpdate` | `dict` | The dependency that moved and the commit it moved in; the CLI synthesises this from detection |
 | `maxAttempts` | `int` | Repair attempts before giving up |
 
 ### Build mode
 
 | Key | Type | Notes |
 | --- | --- | --- |
-| `buildMode` | `str` | `"docker"` (batch default), `"container"` (CLI default), or `"local"` (`--local-maven`) |
+| `buildMode` | `str` | `"container"` (CLI default), `"local"` (`--local-maven`), or `"docker"` (rebuild inside a committed image) |
 | `containerEngine`, `mavenImage` | `str` | Container-mode engine and Maven/JDK image |
 | `mavenExecutable` | `str` | Local builds only; defaults to `mvn` |
 | `mavenSettings` | `str \| None` | Path to a `settings.xml` |
@@ -132,11 +132,11 @@ Built by the caller, not by the graph:
 | Key | Meaning |
 | --- | --- |
 | `clientFolder` | The project directory being repaired |
-| `outPutPatchFolder` | Root for patch folders and checkpoints |
+| `outPutPatchFolder` | Root for patch folders |
 | `logFilePath` | Initial failure log (copied into state by `_initial_state`) |
 | `dockerImage` | Initial image (copied into state by `_initial_state`) |
-| `libraryName`, `baseVersion`, `newVersion` | Written by the evaluation harness as provenance; the graph does not read them |
-| `m2FolderPath`, `branch` | Batch runner only |
+| `libraryName`, `baseVersion`, `newVersion` | Provenance for whoever reads the output; the graph does not read them |
+| `m2FolderPath`, `branch` | Optional; set by callers that manage their own local repository or checkout |
 
 ## Nodes
 
@@ -166,9 +166,9 @@ An attempt record looks like:
 }
 ```
 
-`error` is present only when the repair raised. The batch runner adds file and
-error metrics to each attempt afterwards — see
-[evaluation harness](../evaluation/README.md#result-metrics).
+`error` is present only when the repair raised. The prefix/postfix error
+snapshots `patches.py` writes alongside each attempt are what a caller would
+use to compute fixed/unfixed/new error counts; the graph does not.
 
 ## Failure categories
 
@@ -247,22 +247,17 @@ costs two node visits (repair + record), plus headroom for `classify` and
 
 ## Checkpointing
 
-Batch runs only, controlled by `CHECKPOINT` (default on).
+`build_graph(checkpointer)` accepts any LangGraph checkpointer and passes it
+straight to `compile()`; the graph never chooses one itself. Everything in
+`RepairState` is JSON-serialisable precisely so this works — that is why
+`builders.builder_for` reconstructs the builder from the state instead of the
+state holding a `Builder`.
 
-Each case gets `output/<model>/<commit>/checkpoint.sqlite`, with the breaking
-commit as the LangGraph `thread_id`. `_run` then has three cases:
-
-- `snapshot.next` is set → the run died part way through; resume with
-  `invoke(None, config)`.
-- `snapshot.values` is set and `next` is empty → the case already finished;
-  return the stored state without re-running.
-- Neither → fresh run from `_initial_state(request)`.
-
-This matters because one attempt costs an LLM call plus a full Maven build in
-Docker. Note that `RESTART=true` deletes the output tree, checkpoints included.
-
-The local CLI passes no checkpointer: it runs one case against a temp sandbox
-that is deleted at the end, so there is nothing to resume into.
+The CLI passes none: it runs one case against a temp sandbox that is deleted
+at the end, so there is nothing to resume into. A caller that keeps its
+working directory around can supply one and resume a run that died part way
+through, which is worth doing because a single attempt costs an LLM call plus
+a full Maven build.
 
 ## Running the graph standalone
 
@@ -276,19 +271,11 @@ from update_workflow.graph import build_graph
 result = build_graph().invoke(state, config={"recursion_limit": 100})
 ```
 
-The evaluation harness wraps that in a command-line entry point, because it
-runs each case in its own process:
-
-```bash
-python -m evaluation.case_runner case-request.json
-```
-
-The argument is a JSON file holding `{pipeline, breakingUpdate, maxAttempts}`.
-The result is printed as a single `UPDATE_WORKFLOW_GRAPH_RESULT=<json>` line on
-stdout; all logging goes to stderr so it cannot corrupt that line. The response
-carries `result.originalFailureCategory`, `result.attempts`, and the pipeline
-dict with the final `dockerImage` and `logFilePath` merged in. See
-[`evaluation/README.md`](../evaluation/README.md).
+`state` is `{pipeline, breakingUpdate, maxAttempts}` plus the build-mode keys
+above. The returned state carries `originalFailureCategory`, `attempts`, and
+the pipeline dict with the final `dockerImage` and `logFilePath` merged in.
+Size the recursion limit as the CLI does, `max(25, 2 * maxAttempts + 10)`;
+see [routing rules](#routing-rules).
 
 ## Reference
 

@@ -22,7 +22,7 @@ update_costs(LLMResolver(file_path=sys.argv[1]), "m", {f: 1 for f in COST_FIELDS
 
 
 def test_concurrent_writers_do_not_lose_updates(tmp_path):
-    """A batch run starts BATCH_WORKERS copies of the client at once."""
+    """Several runs sharing a working directory write the same cost file."""
     costs = tmp_path / "costs.json"
     writer = tmp_path / "writer.py"
     writer.write_text(WRITER, encoding="utf-8")

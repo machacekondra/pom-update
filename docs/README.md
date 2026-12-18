@@ -16,9 +16,6 @@ These pages explain how it is put together and why.
 | [Configuration](configuration.md) | Every environment variable, where it is read, what it affects |
 | [Development](development.md) | Setup, tests, and how to extend each layer |
 
-The benchmark harness is not part of the product and is documented separately,
-in [`evaluation/README.md`](../evaluation/README.md).
-
 ## Reading order
 
 If you are new to the codebase, read [Architecture](architecture.md) first,
